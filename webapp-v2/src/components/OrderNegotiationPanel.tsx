@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
-import { AlertCircle, Check, X, Plus, Trash2, CreditCard } from 'lucide-react';
-import { AttendanceRecord, OrderInstallment, PaymentMethod, OrderPaymentStatus } from '../types';
+import { AlertCircle, Check, X, Plus, Trash2, CreditCard, FileText, Receipt } from 'lucide-react';
+import { AttendanceRecord, OrderInstallment, PaymentMethod, OrderPaymentStatus, WorkshopSettings } from '../types';
 import { formatCurrencyBRL } from '../utils/calculations';
+import { generatePaymentReceiptPdf, generateOrderBudgetSheetPdf } from '../utils/pdfGenerator';
 
 interface OrderNegotiationPanelProps {
   order: AttendanceRecord;
+  settings: WorkshopSettings;
   defaultOperatorName?: string;
   onUpdateOrder: (updated: AttendanceRecord) => void;
 }
@@ -30,6 +32,7 @@ const STATUS_STYLES: Record<OrderPaymentStatus, string> = {
 
 export const OrderNegotiationPanel: React.FC<OrderNegotiationPanelProps> = ({
   order,
+  settings,
   defaultOperatorName,
   onUpdateOrder,
 }) => {
@@ -209,7 +212,16 @@ export const OrderNegotiationPanel: React.FC<OrderNegotiationPanelProps> = ({
     <div className="space-y-4">
       {/* Resumo do orçamento homologado */}
       <div className="p-3.5 rounded-lg bg-[#F3EFE6] border border-[#D6CFC5] text-xs space-y-1">
-        <p className="font-semibold text-[#181512]">Orçamento homologado por {itemizedBudget.responsibleName || 'Mila'}</p>
+        <div className="flex items-start justify-between gap-2">
+          <p className="font-semibold text-[#181512]">Orçamento homologado por {itemizedBudget.responsibleName || 'Mila'}</p>
+          <button
+            type="button"
+            onClick={() => generateOrderBudgetSheetPdf(order, settings)}
+            className="shrink-0 px-2.5 py-1.5 rounded bg-[#9A7138] hover:bg-[#845E2B] text-white text-[11px] font-semibold flex items-center gap-1.5"
+          >
+            <FileText className="w-3.5 h-3.5" /> Baixar Ficha de Pedido e Orçamento
+          </button>
+        </div>
         {itemizedBudget.byProduct.map((b) => (
           <p key={b.productId} className="text-[#57534E]">
             {b.productId === 'primary' ? order.furnitureType : order.additionalProducts?.find((p) => p.id === b.productId)?.description || b.productId}: {b.sellingPriceCents != null ? formatCurrencyBRL(b.sellingPriceCents) : 'pendente'}
@@ -388,9 +400,18 @@ export const OrderNegotiationPanel: React.FC<OrderNegotiationPanelProps> = ({
             <div className="pt-2 border-t border-[#E5DEC9] space-y-1">
               <p className="text-[10px] font-semibold uppercase text-[#6B6257]">Histórico de lançamentos</p>
               {negotiation.transactions.map((t) => (
-                <p key={t.id} className="text-[10px] text-[#57534E]">
-                  {t.description}: {formatCurrencyBRL(t.amountCents)} — {t.paymentMethod ? PAYMENT_METHOD_LABELS[t.paymentMethod as PaymentMethod] : ''} — {t.status}
-                </p>
+                <div key={t.id} className="flex items-center justify-between gap-2">
+                  <p className="text-[10px] text-[#57534E]">
+                    {t.description}: {formatCurrencyBRL(t.amountCents)} — {t.paymentMethod ? PAYMENT_METHOD_LABELS[t.paymentMethod as PaymentMethod] : ''} — {t.status}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => generatePaymentReceiptPdf(order, t, settings)}
+                    className="shrink-0 px-2 py-1 rounded border border-[#D6CFC5] text-[10px] font-semibold text-[#181512] flex items-center gap-1 hover:bg-[#F3EFE6]"
+                  >
+                    <Receipt className="w-3 h-3" /> Gerar Recibo
+                  </button>
+                </div>
               ))}
             </div>
           )}

@@ -30,6 +30,15 @@ import {
   formatMissingText,
 } from './calculations';
 
+// Dados legais da empresa (CCMEI), usados no cabeçalho dos documentos oficiais
+// emitidos ao cliente (recibo de pagamento e ficha de pedido/orçamento).
+const COMPANY_LEGAL_INFO = {
+  legalName: 'Edir Reis de Araujo',
+  cnpj: '69.921.693/0001-51',
+  addressLine:
+    'Passagem São João Batista, nº 27 — Bairro Coqueiro, Ananindeua/PA — CEP 67113-022',
+};
+
 interface LoadedImageInfo {
   dataUrl: string;
   width: number;
@@ -3539,4 +3548,353 @@ export async function generateExecutionManualPdf(
 
   addPageNumbersAndFooter(doc, manual.status === 'aprovado', order.attendanceNumber);
   doc.save(`Manual_Execucao_${order.attendanceNumber}_${productLabel.replace(/\s+/g, '_')}_v${manual.version}.pdf`);
+}
+
+const PAYMENT_METHOD_LABELS_PDF: Record<string, string> = {
+  pix: 'Pix',
+  dinheiro: 'Dinheiro',
+  cartao: 'Cartão',
+  outro: 'Outro',
+};
+
+function addLegalFooter(doc: jsPDF, settings: WorkshopSettings, rightLabel: string) {
+  const pageCount = doc.getNumberOfPages();
+  for (let i = 1; i <= pageCount; i++) {
+    doc.setPage(i);
+    doc.setDrawColor(215, 208, 198);
+    doc.line(15, 282, 195, 282);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(100, 95, 90);
+    doc.text(
+      `${settings.workshopName || 'Castros Interiores'} — CNPJ ${COMPANY_LEGAL_INFO.cnpj}`,
+      15,
+      286.5
+    );
+    doc.text(`${rightLabel} — Página ${i} de ${pageCount}`, 195, 286.5, { align: 'right' });
+  }
+}
+
+// Recibo formal de um pagamento já registrado na negociação do pedido (entrada ou
+// parcela), com os dados legais da empresa (CCMEI) e os dados do atendimento.
+export function generatePaymentReceiptPdf(
+  order: AttendanceRecord,
+  transaction: FinancialTransaction,
+  settings: WorkshopSettings
+): void {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+
+  doc.setFillColor(24, 21, 18);
+  doc.rect(15, 14, 180, 24, 'F');
+  drawCastrosLogoMark(doc, 23.5, 26, 6.5);
+  doc.setTextColor(249, 246, 240);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.text(
+    `${(settings.workshopName || 'CASTROS INTERIORES').toUpperCase()} — RECIBO DE PAGAMENTO`,
+    34,
+    24
+  );
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(212, 185, 140);
+  doc.text(`Emitido em ${new Date().toLocaleDateString('pt-BR')}`, 34, 31.5);
+
+  let cursorY = 46;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(87, 83, 78);
+  doc.text(
+    [
+      `${COMPANY_LEGAL_INFO.legalName} — CNPJ ${COMPANY_LEGAL_INFO.cnpj}`,
+      COMPANY_LEGAL_INFO.addressLine,
+    ],
+    15,
+    cursorY
+  );
+  cursorY += 14;
+
+  const amountText = formatCurrencyBRL(transaction.amountCents);
+  const methodLabel = transaction.paymentMethod
+    ? PAYMENT_METHOD_LABELS_PDF[transaction.paymentMethod] || transaction.paymentMethod
+    : 'Não informada';
+  const paidDate = transaction.paidDate || transaction.paymentDate || transaction.createdAt;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10.5);
+  doc.setTextColor(28, 25, 23);
+  const bodyText = `Recebemos de ${formatMissingText(order.clientName)} a quantia de ${amountText}, referente a "${transaction.description}" do atendimento ${order.attendanceNumber} (${formatMissingText(order.furnitureType)}).`;
+  const bodyLines = doc.splitTextToSize(bodyText, 180);
+  doc.text(bodyLines, 15, cursorY);
+  cursorY += bodyLines.length * 5.5 + 8;
+
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: 15, right: 15 },
+    theme: 'grid',
+    styles: { fontSize: 8.5, cellPadding: 2.5, textColor: [28, 25, 23], lineColor: [220, 214, 205] },
+    body: [
+      ['Atendimento', order.attendanceNumber, 'Cliente', formatMissingText(order.clientName)],
+      ['Telefone', formatMissingText(order.clientPhone), 'Móvel', formatMissingText(order.furnitureType)],
+      ['Valor Recebido', amountText, 'Forma de Pagamento', methodLabel],
+      [
+        'Data do Recebimento',
+        paidDate ? new Date(paidDate).toLocaleDateString('pt-BR') : 'Não informada',
+        'Status',
+        transaction.status,
+      ],
+    ],
+  });
+  cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 22;
+
+  doc.setDrawColor(180, 170, 155);
+  doc.line(30, cursorY, 90, cursorY);
+  doc.setFontSize(8);
+  doc.setTextColor(100, 95, 90);
+  doc.text('Assinatura — Cliente', 60, cursorY + 4, { align: 'center' });
+  doc.line(120, cursorY, 180, cursorY);
+  doc.text(COMPANY_LEGAL_INFO.legalName, 150, cursorY + 4, { align: 'center' });
+
+  cursorY += 14;
+  doc.setFontSize(7.5);
+  doc.setTextColor(140, 133, 125);
+  doc.text(`Ananindeua/PA, ${new Date().toLocaleDateString('pt-BR')}`, 15, cursorY);
+
+  addLegalFooter(doc, settings, `Atendimento ${order.attendanceNumber}`);
+  doc.save(`Recibo_${order.attendanceNumber}_${transaction.id}.pdf`);
+}
+
+// Ficha de pedido e orçamento pronta pra entregar/enviar ao cliente, com os dados
+// legais da empresa, os itens do orçamento homologado e os termos de negociação.
+export function generateOrderBudgetSheetPdf(
+  order: AttendanceRecord,
+  settings: WorkshopSettings
+): void {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+
+  doc.setFillColor(24, 21, 18);
+  doc.rect(15, 14, 180, 24, 'F');
+  drawCastrosLogoMark(doc, 23.5, 26, 6.5);
+  doc.setTextColor(249, 246, 240);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.text(
+    `${(settings.workshopName || 'CASTROS INTERIORES').toUpperCase()} — FICHA DE PEDIDO E ORÇAMENTO`,
+    34,
+    24
+  );
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(212, 185, 140);
+  doc.text(
+    `Atendimento: ${order.attendanceNumber}   |   Emitido em ${new Date().toLocaleDateString('pt-BR')}`,
+    34,
+    31.5
+  );
+
+  let cursorY = 46;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(87, 83, 78);
+  doc.text(
+    [
+      `${COMPANY_LEGAL_INFO.legalName} — CNPJ ${COMPANY_LEGAL_INFO.cnpj}`,
+      COMPANY_LEGAL_INFO.addressLine,
+    ],
+    15,
+    cursorY
+  );
+  cursorY += 14;
+
+  // 1. Dados do cliente e do pedido
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(28, 25, 23);
+  doc.text('1. DADOS DO CLIENTE E DO PEDIDO', 15, cursorY);
+  cursorY += 3;
+
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: 15, right: 15 },
+    theme: 'grid',
+    styles: { fontSize: 8.5, cellPadding: 2.5, textColor: [28, 25, 23], lineColor: [220, 214, 205] },
+    body: [
+      [
+        'Número do Atendimento',
+        order.attendanceNumber,
+        'Data',
+        new Date(order.createdAt).toLocaleDateString('pt-BR'),
+      ],
+      ['Cliente', formatMissingText(order.clientName), 'Telefone', formatMissingText(order.clientPhone)],
+      [
+        'Móvel/Produto',
+        formatMissingText(order.furnitureType),
+        'Quantidade',
+        formatMissingText(order.piecesCount),
+      ],
+    ],
+  });
+  cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 7;
+
+  // 2. Itens do orçamento
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(28, 25, 23);
+  doc.text('2. ITENS DO ORÇAMENTO', 15, cursorY);
+  cursorY += 3;
+
+  const itemizedBudget = order.itemizedBudget;
+  const productLabel = (productId: string) =>
+    productId === 'primary'
+      ? order.furnitureType
+      : order.additionalProducts?.find((p) => p.id === productId)?.description || productId;
+
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: 15, right: 15 },
+    theme: 'grid',
+    styles: { fontSize: 8.5, cellPadding: 2.5, textColor: [28, 25, 23] },
+    headStyles: { fillColor: [45, 40, 35], textColor: [255, 255, 255] },
+    head: [['Item / Produto', 'Valor']],
+    body:
+      itemizedBudget && itemizedBudget.byProduct.length > 0
+        ? itemizedBudget.byProduct.map((b) => [
+            productLabel(b.productId),
+            b.sellingPriceCents != null ? formatCurrencyBRL(b.sellingPriceCents) : 'Pendente',
+          ])
+        : [[formatMissingText(order.furnitureType), 'Orçamento ainda não homologado']],
+  });
+  cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 2;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(28, 25, 23);
+  doc.text(
+    `Total do Orçamento: ${
+      itemizedBudget?.totalSellingPriceCents != null
+        ? formatCurrencyBRL(itemizedBudget.totalSellingPriceCents)
+        : 'Pendente'
+    }`,
+    15,
+    cursorY + 5
+  );
+  cursorY += 15;
+
+  // 3. Termos da negociação e pagamento
+  const negotiation = order.negotiation;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(28, 25, 23);
+  doc.text('3. TERMOS DA NEGOCIAÇÃO E PAGAMENTO', 15, cursorY);
+  cursorY += 3;
+
+  const balanceModeLabels: Record<string, string> = {
+    parcelado: 'Parcelado',
+    integral: 'Pagamento Integral',
+    na_entrega: 'Saldo na Entrega',
+  };
+
+  if (negotiation) {
+    autoTable(doc, {
+      startY: cursorY,
+      margin: { left: 15, right: 15 },
+      theme: 'grid',
+      styles: { fontSize: 8.5, cellPadding: 2.5, textColor: [28, 25, 23], lineColor: [220, 214, 205] },
+      body: [
+        [
+          'Valor Final',
+          formatCurrencyBRL(negotiation.finalPriceCents),
+          'Desconto',
+          formatCurrencyBRL(negotiation.discountCents),
+        ],
+        [
+          'Entrada',
+          negotiation.downPayment
+            ? `${formatCurrencyBRL(negotiation.downPayment.amountCents)} (${
+                PAYMENT_METHOD_LABELS_PDF[negotiation.downPayment.method] || negotiation.downPayment.method
+              })`
+            : 'Não há entrada',
+          'Modalidade do Saldo',
+          balanceModeLabels[negotiation.balanceMode] || negotiation.balanceMode,
+        ],
+        [
+          'Data de Entrega Prevista',
+          negotiation.deliveryDate
+            ? new Date(negotiation.deliveryDate).toLocaleDateString('pt-BR')
+            : 'A definir',
+          'Validado por',
+          formatMissingText(negotiation.deliveryDateValidatedBy),
+        ],
+        [
+          'Decisão do Cliente',
+          negotiation.clientDecision
+            ? negotiation.clientDecision === 'aceito'
+              ? 'Aceitou'
+              : 'Recusou'
+            : 'Pendente',
+          'Em',
+          negotiation.clientDecisionAt
+            ? new Date(negotiation.clientDecisionAt).toLocaleString('pt-BR')
+            : '—',
+        ],
+      ],
+    });
+    cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 5;
+
+    if (negotiation.installments.length > 0) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9);
+      doc.text('Parcelas do Saldo', 15, cursorY);
+      cursorY += 2;
+      autoTable(doc, {
+        startY: cursorY,
+        margin: { left: 15, right: 15 },
+        theme: 'grid',
+        styles: { fontSize: 8, cellPadding: 2 },
+        headStyles: { fillColor: [45, 40, 35], textColor: [255, 255, 255] },
+        head: [['Parcela', 'Valor', 'Vencimento', 'Forma']],
+        body: negotiation.installments.map((inst) => [
+          String(inst.index),
+          formatCurrencyBRL(inst.valueCents),
+          inst.dueDate ? new Date(inst.dueDate).toLocaleDateString('pt-BR') : '—',
+          PAYMENT_METHOD_LABELS_PDF[inst.method] || inst.method,
+        ]),
+      });
+      cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 7;
+    }
+  } else {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(120, 113, 105);
+    doc.text('Termos de negociação ainda não definidos.', 15, cursorY + 4);
+    cursorY += 12;
+  }
+
+  if (cursorY > 250) {
+    doc.addPage();
+    cursorY = 20;
+  }
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(8);
+  doc.setTextColor(120, 113, 105);
+  doc.text(
+    'Esta proposta de orçamento é válida por 15 dias a partir da data de emissão, salvo acordo diferente registrado acima.',
+    15,
+    cursorY,
+    { maxWidth: 180 }
+  );
+  cursorY += 18;
+
+  doc.setDrawColor(180, 170, 155);
+  doc.line(30, cursorY, 90, cursorY);
+  doc.setFontSize(8);
+  doc.setTextColor(100, 95, 90);
+  doc.text('Assinatura — Cliente', 60, cursorY + 4, { align: 'center' });
+  doc.line(120, cursorY, 180, cursorY);
+  doc.text(COMPANY_LEGAL_INFO.legalName, 150, cursorY + 4, { align: 'center' });
+
+  addLegalFooter(doc, settings, `Atendimento ${order.attendanceNumber}`);
+  doc.save(`Ficha_Pedido_Orcamento_${order.attendanceNumber}.pdf`);
 }
