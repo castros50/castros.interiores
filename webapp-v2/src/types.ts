@@ -2236,6 +2236,10 @@ export interface ManufacturingProjectData {
     | 'Puff'
     | 'Cabeceira'
     | 'Almofada'
+    | 'Porta-copos'
+    | 'Chaveiro'
+    | 'Necessaire'
+    | 'Cesto Organizador'
     | 'Estofado Sob Medida';
   unitsCount?: number;
   version: string;

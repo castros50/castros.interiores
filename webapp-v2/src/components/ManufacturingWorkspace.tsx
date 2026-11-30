@@ -690,6 +690,10 @@ export const ManufacturingWorkspace: React.FC<ManufacturingWorkspaceProps> = ({
                   <option value="Puff">Puff / Banco</option>
                   <option value="Cabeceira">Cabeceira Estofada</option>
                   <option value="Almofada">Almofada Decorativa / de Acento</option>
+                  <option value="Porta-copos">Porta-copos de Retalhos</option>
+                  <option value="Chaveiro">Chaveiro de Retalhos</option>
+                  <option value="Necessaire">Necessaire de Retalhos</option>
+                  <option value="Cesto Organizador">Cesto Organizador de Retalhos</option>
                   <option value="Estofado Sob Medida">Estofado Especial Sob Medida</option>
                 </select>
               </div>
