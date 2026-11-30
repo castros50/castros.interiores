@@ -123,6 +123,10 @@ export function cleanTextForSpeech(text: string): string {
     .replace(/^\s*[-*•]\s+/gm, '') // marcador de lista
     .replace(/\n{2,}/g, '. ')
     .replace(/\n/g, ', ')
+    // A Web Speech API tende a embolar/atropelar "Castros Interiores" lido em
+    // sequência direta — a vírgula força uma pequena pausa entre as duas
+    // palavras e corrige a leitura, sem mudar o texto visível em nenhuma tela.
+    .replace(/\bCastros\s+Interiores\b/gi, 'Castros, Interiores')
     .replace(/\s{2,}/g, ' ')
     .trim();
 }
