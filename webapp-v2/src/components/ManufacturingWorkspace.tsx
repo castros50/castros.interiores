@@ -1525,7 +1525,23 @@ export const ManufacturingWorkspace: React.FC<ManufacturingWorkspaceProps> = ({
                   </thead>
                   <tbody className="divide-y divide-[#EFECE6]">
                     {(project.materials && project.materials.length > 0) ? (
-                      project.materials.map((m, idx) => (
+                      project.materials.map((m, idx) => {
+                        // Material já cadastrado no catálogo de compras (Ana) com preço conhecido —
+                        // só sugere (nunca aplica sozinho) quando ainda não há custo manual aqui,
+                        // pra nunca sobrescrever um preço que o responsável já digitou.
+                        const catalogMatch =
+                          m.unitCostCents == null
+                            ? materialsCatalog.find((cm) => {
+                                const matName = (m.name || '').toLowerCase();
+                                const catName = cm.name.toLowerCase();
+                                return (
+                                  catName === matName ||
+                                  (matName && matName.includes(catName)) ||
+                                  (catName && catName.includes(matName))
+                                );
+                              })
+                            : undefined;
+                        return (
                         <tr key={m.id || idx} className="hover:bg-[#FAF8F5]">
                           <td className="p-2.5 font-medium text-[#181512]">{m.name}</td>
                           <td className="p-2.5 text-[#6B6257]">
@@ -1576,6 +1592,26 @@ export const ManufacturingWorkspace: React.FC<ManufacturingWorkspaceProps> = ({
                               }}
                               className="w-20 px-1.5 py-1 rounded border border-[#D6CFC5] text-right text-xs font-mono"
                             />
+                            {catalogMatch && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const unitCostCents = catalogMatch.unitCostCents;
+                                  const totalReq = m.totalRequired ?? m.requiredPerProduct ?? 0;
+                                  const mats = [...(project.materials || [])];
+                                  mats[idx] = {
+                                    ...m,
+                                    unitCostCents,
+                                    totalCostCents: Math.round(unitCostCents * totalReq),
+                                  };
+                                  handleUpdateProject({ materials: mats });
+                                }}
+                                className="block mt-1 text-[10px] text-[#9A7138] hover:underline whitespace-nowrap"
+                                title={`Fornecedor: ${catalogMatch.supplier}`}
+                              >
+                                Usar {formatCurrencyBRL(catalogMatch.unitCostCents)} do catálogo
+                              </button>
+                            )}
                           </td>
                           <td className="p-2.5 text-right font-mono font-bold text-[#181512]">
                             {formatCurrencyBRL(m.totalCostCents)}
@@ -1593,7 +1629,8 @@ export const ManufacturingWorkspace: React.FC<ManufacturingWorkspaceProps> = ({
                             </button>
                           </td>
                         </tr>
-                      ))
+                        );
+                      })
                     ) : (
                       <tr>
                         <td colSpan={9} className="p-4 text-center text-[#A8A29E] italic">
