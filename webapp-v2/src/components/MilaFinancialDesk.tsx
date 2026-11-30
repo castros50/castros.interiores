@@ -47,6 +47,20 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
 
+  // Rascunhos locais dos campos de custo/preço — null significa "sem edição em
+  // andamento, mostra o valor salvo". Sem isso, cada tecla disparava um salvamento
+  // (round-trip ao servidor) que reescrevia o campo com o valor formatado no meio
+  // da digitação, fazendo o campo "tremer" e o cursor pular de posição. Agora só
+  // salva (e só então reformata) ao sair do campo.
+  const [draftCostDirect, setDraftCostDirect] = useState<string | null>(null);
+  const [draftOwnerLabor, setDraftOwnerLabor] = useState<string | null>(null);
+  const [draftOverhead, setDraftOverhead] = useState<string | null>(null);
+  const [draftLogistics, setDraftLogistics] = useState<string | null>(null);
+  const [draftMarginOrMarkup, setDraftMarginOrMarkup] = useState<string | null>(null);
+  const [draftTaxes, setDraftTaxes] = useState<string | null>(null);
+  const [draftPaymentConditions, setDraftPaymentConditions] = useState<string | null>(null);
+  const [draftApprovedPrice, setDraftApprovedPrice] = useState<string | null>(null);
+
   // Formulário de nova transação
   const [newType, setNewType] = useState<'receita_cliente' | 'despesa_material' | 'despesa_mao_de_obra' | 'despesa_frete' | 'retirada_proprietario'>('receita_cliente');
   const [newAmountReais, setNewAmountReais] = useState('');
@@ -412,10 +426,12 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
                   <input
                     type="number"
                     step="0.01"
-                    value={(((fin.costDirectCents || 0)) / 100).toFixed(2)}
-                    onChange={(e) =>
-                      handleSaveFinancial({ costDirectCents: Math.round(parseFloat(e.target.value || '0') * 100) })
-                    }
+                    value={draftCostDirect ?? (((fin.costDirectCents || 0)) / 100).toFixed(2)}
+                    onChange={(e) => setDraftCostDirect(e.target.value)}
+                    onBlur={(e) => {
+                      handleSaveFinancial({ costDirectCents: Math.round(parseFloat(e.target.value || '0') * 100) });
+                      setDraftCostDirect(null);
+                    }}
                     className="w-full p-2 rounded-lg border border-[#D6CFC5] font-mono tabular-nums"
                   />
                   <span className="text-[10px] text-[#6B6257]">Tecido, espuma, madeira, insumos</span>
@@ -426,10 +442,12 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
                   <input
                     type="number"
                     step="0.01"
-                    value={(((fin.ownerLaborCents || 0)) / 100).toFixed(2)}
-                    onChange={(e) =>
-                      handleSaveFinancial({ ownerLaborCents: Math.round(parseFloat(e.target.value || '0') * 100) })
-                    }
+                    value={draftOwnerLabor ?? (((fin.ownerLaborCents || 0)) / 100).toFixed(2)}
+                    onChange={(e) => setDraftOwnerLabor(e.target.value)}
+                    onBlur={(e) => {
+                      handleSaveFinancial({ ownerLaborCents: Math.round(parseFloat(e.target.value || '0') * 100) });
+                      setDraftOwnerLabor(null);
+                    }}
                     className="w-full p-2 rounded-lg border border-[#D6CFC5] font-mono tabular-nums"
                   />
                   <span className="text-[10px] text-[#6B6257]">
@@ -443,10 +461,12 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
                   <input
                     type="number"
                     step="0.01"
-                    value={(((fin.overheadShareCents || 0)) / 100).toFixed(2)}
-                    onChange={(e) =>
-                      handleSaveFinancial({ overheadShareCents: Math.round(parseFloat(e.target.value || '0') * 100) })
-                    }
+                    value={draftOverhead ?? (((fin.overheadShareCents || 0)) / 100).toFixed(2)}
+                    onChange={(e) => setDraftOverhead(e.target.value)}
+                    onBlur={(e) => {
+                      handleSaveFinancial({ overheadShareCents: Math.round(parseFloat(e.target.value || '0') * 100) });
+                      setDraftOverhead(null);
+                    }}
                     className="w-full p-2 rounded-lg border border-[#D6CFC5] font-mono tabular-nums"
                   />
                   <span className="text-[10px] text-[#6B6257]">Energia, aluguel, manutenção oficina</span>
@@ -457,10 +477,12 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
                   <input
                     type="number"
                     step="0.01"
-                    value={(((fin.logisticsFreightCents || 0)) / 100).toFixed(2)}
-                    onChange={(e) =>
-                      handleSaveFinancial({ logisticsFreightCents: Math.round(parseFloat(e.target.value || '0') * 100) })
-                    }
+                    value={draftLogistics ?? (((fin.logisticsFreightCents || 0)) / 100).toFixed(2)}
+                    onChange={(e) => setDraftLogistics(e.target.value)}
+                    onBlur={(e) => {
+                      handleSaveFinancial({ logisticsFreightCents: Math.round(parseFloat(e.target.value || '0') * 100) });
+                      setDraftLogistics(null);
+                    }}
                     className="w-full p-2 rounded-lg border border-[#D6CFC5] font-mono tabular-nums"
                   />
                   <span className="text-[10px] text-[#6B6257]">Coleta e entrega do estofado</span>
@@ -478,17 +500,20 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
                   <input
                     type="number"
                     value={
-                      fin.pricingMethod === 'margem_sobre_venda'
+                      draftMarginOrMarkup ??
+                      (fin.pricingMethod === 'margem_sobre_venda'
                         ? fin.targetMarginPercent || 25
-                        : fin.markupPercent || 35
+                        : fin.markupPercent || 35)
                     }
-                    onChange={(e) =>
+                    onChange={(e) => setDraftMarginOrMarkup(e.target.value)}
+                    onBlur={(e) => {
                       handleSaveFinancial(
                         fin.pricingMethod === 'margem_sobre_venda'
                           ? { targetMarginPercent: parseFloat(e.target.value || '0') }
                           : { markupPercent: parseFloat(e.target.value || '0') }
-                      )
-                    }
+                      );
+                      setDraftMarginOrMarkup(null);
+                    }}
                     className="w-full p-2 rounded-lg border border-[#D6CFC5] font-mono"
                   />
                 </div>
@@ -497,10 +522,12 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
                   <label className="block text-[#57534E] font-medium mb-1">Alíquota de Tributos / Taxas (%)</label>
                   <input
                     type="number"
-                    value={fin.taxesPercent || 0}
-                    onChange={(e) =>
-                      handleSaveFinancial({ taxesPercent: parseFloat(e.target.value || '0') })
-                    }
+                    value={draftTaxes ?? (fin.taxesPercent || 0)}
+                    onChange={(e) => setDraftTaxes(e.target.value)}
+                    onBlur={(e) => {
+                      handleSaveFinancial({ taxesPercent: parseFloat(e.target.value || '0') });
+                      setDraftTaxes(null);
+                    }}
                     className="w-full p-2 rounded-lg border border-[#D6CFC5] font-mono"
                   />
                   <span className="text-[10px] text-[#6B6257]">Simples Nacional / Taxa de cartão</span>
@@ -510,8 +537,12 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
                   <label className="block text-[#57534E] font-medium mb-1">Condições de Pagamento</label>
                   <input
                     type="text"
-                    value={fin.paymentConditions || ''}
-                    onChange={(e) => handleSaveFinancial({ paymentConditions: e.target.value })}
+                    value={draftPaymentConditions ?? (fin.paymentConditions || '')}
+                    onChange={(e) => setDraftPaymentConditions(e.target.value)}
+                    onBlur={(e) => {
+                      handleSaveFinancial({ paymentConditions: e.target.value });
+                      setDraftPaymentConditions(null);
+                    }}
                     placeholder="Ex: 50% entrada + 50% entrega"
                     className="w-full p-2 rounded-lg border border-[#D6CFC5]"
                   />
@@ -540,15 +571,18 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
                     step="0.01"
                     placeholder="R$ sugerido"
                     value={
-                      fin.approvedSellingPriceCents !== null && fin.approvedSellingPriceCents !== undefined
+                      draftApprovedPrice ??
+                      (fin.approvedSellingPriceCents !== null && fin.approvedSellingPriceCents !== undefined
                         ? (fin.approvedSellingPriceCents / 100).toFixed(2)
-                        : ''
+                        : '')
                     }
-                    onChange={(e) => {
+                    onChange={(e) => setDraftApprovedPrice(e.target.value)}
+                    onBlur={(e) => {
                       const val = e.target.value.trim();
                       handleSaveFinancial({
                         approvedSellingPriceCents: val ? Math.round(parseFloat(val) * 100) : null,
                       });
+                      setDraftApprovedPrice(null);
                     }}
                     className="w-28 p-1.5 rounded border border-[#D6CFC5] text-xs font-mono text-right"
                   />
