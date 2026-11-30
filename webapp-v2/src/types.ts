@@ -2235,6 +2235,7 @@ export interface ManufacturingProjectData {
     | 'Cadeira'
     | 'Puff'
     | 'Cabeceira'
+    | 'Almofada'
     | 'Estofado Sob Medida';
   unitsCount?: number;
   version: string;
