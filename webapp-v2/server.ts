@@ -2680,11 +2680,21 @@ async function checkPaidAdsIntegrationConnection(): Promise<{
 // sozinho: segmentação detalhada e revisão final sempre exigem uma pessoa
 // olhando no Gerenciador de Anúncios da Meta antes de a verba sair de verdade.
 // Não tenta reproduzir o público-alvo em texto livre (targetAudienceDescription)
-// como segmentação estruturada da Meta — isso exigiria resolver interesses
-// pelo endpoint de busca da própria Meta, o que não dá pra validar sem uma
-// conta de anúncios real; a segmentação nasce ampla (só país) e o texto do
-// público fica registrado para o responsável ajustar manualmente.
+// como segmentação estruturada da Meta (interesses) — isso exigiria resolver
+// interesses pelo endpoint de busca da própria Meta; o texto do público fica
+// registrado para o responsável ajustar manualmente. A localização, porém, é
+// real: raio de 40km a partir de Belém/PA (cobre Belém e Ananindeua, onde a
+// oficina atua), em vez de "Brasil" genérico — ver BELEM_REGION_TARGETING.
 // ----------------------------------------------------------------------------
+
+// Centro geográfico de Belém/PA com raio de 40km — cobre Belém e Ananindeua,
+// a região real de atendimento da oficina. Usado como padrão único em todas as
+// campanhas automáticas até existir mais de uma região de atendimento configurada.
+const BELEM_REGION_TARGETING = {
+  custom_locations: [
+    { latitude: -1.4558, longitude: -48.4902, radius: 40, distance_unit: 'kilometer' },
+  ],
+};
 
 type MetaGraphCreateResult = { ok: true; id: string } | { ok: false; errorMessage: string };
 
@@ -2836,7 +2846,7 @@ async function launchMetaPaidAdCampaign(params: {
     billing_event: 'IMPRESSIONS',
     optimization_goal: optimizationGoal,
     bid_strategy: 'LOWEST_COST_WITHOUT_CAP',
-    targeting: { geo_locations: { countries: ['BR'] } },
+    targeting: { geo_locations: BELEM_REGION_TARGETING },
     start_time: startTime,
     end_time: endTime,
     status: 'PAUSED',
@@ -2920,7 +2930,7 @@ async function launchMetaPaidAdCampaign(params: {
   return {
     ok: true,
     note: [
-      'Campanha criada com SUCESSO na Meta — em modo PAUSADO. Revise segmentação (hoje só "Brasil", o texto de público-alvo descrito não foi aplicado automaticamente), imagem e texto no Gerenciador de Anúncios da Meta antes de ativar.',
+      'Campanha criada com SUCESSO na Meta — em modo PAUSADO. Localização: raio de 40km a partir de Belém/PA (cobre Belém e Ananindeua). O texto de público-alvo descrito na proposta não vira interesses/segmentação automática — revise isso, a imagem e o texto no Gerenciador de Anúncios da Meta antes de ativar.',
       objectiveNote,
       instagramSkipped
         ? 'O Instagram configurado (META_IG_BUSINESS_ACCOUNT_ID) não foi aceito pela Meta para esta conta de anúncios — o criativo foi criado só para Facebook. Confira em Configurações da Empresa > Contas do Instagram se essa conta está corretamente vinculada ao Business Manager.'
