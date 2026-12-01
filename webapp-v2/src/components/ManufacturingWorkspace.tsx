@@ -43,6 +43,47 @@ import { formatCurrencyBRL } from '../utils/calculations';
 import { ResilientImage, PhotoLightboxModal } from './ResilientImage';
 import { CameraModal } from './CameraModal';
 
+// Palavras curtas/comuns demais pra servirem de indício de que dois nomes de
+// material são o mesmo item (ex: "de", "com", "ou") — ignoradas na comparação.
+const MATERIAL_NAME_STOPWORDS = new Set([
+  'de', 'da', 'do', 'das', 'dos', 'com', 'ou', 'e', 'em', 'a', 'o', 'para', 'sem',
+]);
+
+function tokenizeMaterialName(name: string): string[] {
+  return name
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '') // remove acentos pra "nálon" bater com "nylon"-like variações
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length > 2 && !MATERIAL_NAME_STOPWORDS.has(token));
+}
+
+// Sugestão (nunca aplicação automática) de preço do catálogo de compras pra um
+// material da ficha de fabricação — os nomes raramente batem palavra por
+// palavra (ex: "Corvino/Courino Preto" na ficha vs "Courvir Uruguaio" no
+// catálogo), então compara por sobreposição de palavras-chave significativas
+// em vez de exigir substring exata, e escolhe o item do catálogo com mais
+// palavras em comum.
+function findBestCatalogMatch(
+  materialName: string | undefined,
+  catalog: MaterialCatalogItem[]
+): MaterialCatalogItem | undefined {
+  const materialTokens = tokenizeMaterialName(materialName || '');
+  if (materialTokens.length === 0) return undefined;
+
+  let bestMatch: MaterialCatalogItem | undefined;
+  let bestScore = 0;
+  for (const item of catalog) {
+    const catalogTokens = new Set(tokenizeMaterialName(item.name));
+    const overlap = materialTokens.filter((t) => catalogTokens.has(t)).length;
+    if (overlap > bestScore) {
+      bestScore = overlap;
+      bestMatch = item;
+    }
+  }
+  return bestMatch;
+}
+
 interface ManufacturingWorkspaceProps {
   attendance: AttendanceRecord;
   materialsCatalog: MaterialCatalogItem[];
@@ -1530,17 +1571,7 @@ export const ManufacturingWorkspace: React.FC<ManufacturingWorkspaceProps> = ({
                         // só sugere (nunca aplica sozinho) quando ainda não há custo manual aqui,
                         // pra nunca sobrescrever um preço que o responsável já digitou.
                         const catalogMatch =
-                          m.unitCostCents == null
-                            ? materialsCatalog.find((cm) => {
-                                const matName = (m.name || '').toLowerCase();
-                                const catName = cm.name.toLowerCase();
-                                return (
-                                  catName === matName ||
-                                  (matName && matName.includes(catName)) ||
-                                  (catName && catName.includes(matName))
-                                );
-                              })
-                            : undefined;
+                          m.unitCostCents == null ? findBestCatalogMatch(m.name, materialsCatalog) : undefined;
                         return (
                         <tr key={m.id || idx} className="hover:bg-[#FAF8F5]">
                           <td className="p-2.5 font-medium text-[#181512]">{m.name}</td>
@@ -1606,10 +1637,10 @@ export const ManufacturingWorkspace: React.FC<ManufacturingWorkspaceProps> = ({
                                   };
                                   handleUpdateProject({ materials: mats });
                                 }}
-                                className="block mt-1 text-[10px] text-[#9A7138] hover:underline whitespace-nowrap"
+                                className="block mt-1 text-[10px] text-[#9A7138] hover:underline whitespace-normal text-left max-w-[9rem]"
                                 title={`Fornecedor: ${catalogMatch.supplier}`}
                               >
-                                Usar {formatCurrencyBRL(catalogMatch.unitCostCents)} do catálogo
+                                Usar {formatCurrencyBRL(catalogMatch.unitCostCents)} ({catalogMatch.name}) do catálogo
                               </button>
                             )}
                           </td>
