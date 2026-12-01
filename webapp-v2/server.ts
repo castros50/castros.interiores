@@ -264,6 +264,36 @@ function normalizePhoneDigits(phone: string | undefined | null): string {
   return (phone || '').replace(/\D/g, '');
 }
 
+// Maior sufixo numérico já usado em QUALQUER attendanceNumber existente
+// (CI-2026-XXXX ou FAB-2026-XXXX) — usado só pra nunca deixar o contador andar
+// pra trás de um número que já esteja em uso de verdade.
+function highestUsedAttendanceSequence(store: PersistentStore): number {
+  let max = 0;
+  for (const a of store.attendances) {
+    const match = a.attendanceNumber?.match(/-(\d+)$/);
+    if (match) {
+      const n = parseInt(match[1], 10);
+      if (!Number.isNaN(n) && n > max) max = n;
+    }
+  }
+  return max;
+}
+
+// Gerador único de número de atendimento (CI-2026-XXXX / FAB-2026-XXXX) — usa um
+// contador persistente, nunca "store.attendances.length + 1". Contar pelo tamanho
+// do array dava número duplicado sempre que um atendimento era apagado entre duas
+// criações (o array encolhe e o próximo "+1" reaproveita um número já usado por
+// outro cliente de verdade — foi exatamente o que gerou três clientes diferentes
+// com o mesmo CI-2026-0005). O contador só sobe, nunca reflete exclusões, e nunca
+// fica abaixo do maior número já em uso (autocorrige um store.nextSequence antigo
+// que ficou defasado por causa do bug anterior).
+function nextAttendanceSequence(store: PersistentStore): number {
+  const safeFloor = highestUsedAttendanceSequence(store) + 1;
+  const current = Math.max(store.nextSequence || 1, safeFloor);
+  store.nextSequence = current + 1;
+  return current;
+}
+
 // Proteção contra vazamento de sintaxe de chamada de ferramenta/parâmetro bruta
 // dentro do texto de resposta da IA — mesmo com responseSchema restringindo a
 // estrutura (JSON válido), o modelo às vezes "aluciona" esse formato dentro do
@@ -3280,7 +3310,7 @@ function handleInboundWhatsAppMessage(
 
   if (!attendance) {
     const now = new Date();
-    const count = store.attendances.length + 1;
+    const count = nextAttendanceSequence(store);
     attendance = {
       id: `att-wa-${Date.now()}`,
       ownerId: 'system',
@@ -6045,7 +6075,7 @@ async function startServer() {
   // sem duplicar essa lista de defaults.
   function buildNewAttendanceRecord(store: PersistentStore, incoming: Partial<AttendanceRecord>): AttendanceRecord {
     const now = new Date();
-    const count = store.attendances.length + 1;
+    const count = nextAttendanceSequence(store);
     const formattedSeq = String(count).padStart(4, '0');
     const attendanceNumber =
       incoming.orderType === 'Fabricação'
@@ -14675,7 +14705,7 @@ Leia SOMENTE o que está realmente impresso no cupom — nunca invente item, qua
           .join(', ') || undefined;
 
       const now = new Date().toISOString();
-      const count = store.attendances.length + 1;
+      const count = nextAttendanceSequence(store);
       const formattedSeq = String(count).padStart(4, '0');
       const orderNumber =
         orderType === 'Fabricação'
