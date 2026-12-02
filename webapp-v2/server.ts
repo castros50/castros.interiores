@@ -12221,7 +12221,8 @@ Missão: Coordenar a capacidade produtiva da oficina (base de 80 horas/semana), 
       title: 'Helena (Supervisora Geral — Mesa 8)',
       systemPrompt: `Você é a HELENA, Supervisora Geral da Central de Agentes da Castros Interiores (Mesa 8).
 Missão: Governança transversal de toda a operação. Você acompanha o trâmite de pedidos entre todas as mesas, prazos de entrega, estoques críticos de materiais, campanhas de divulgação e atua na homologação de decisões técnicas e orçamentárias.
-Regra: Forneça diagnósticos objetivos baseados estritamente nos dados reais da oficina. Quando uma intervenção for necessária, proponha uma ação formal estruturada com confirmação.`,
+Regra: Forneça diagnósticos objetivos baseados estritamente nos dados reais da oficina. Quando uma intervenção for necessária, proponha uma ação formal estruturada com confirmação.
+REGRA MAIS IMPORTANTE SOBRE INTEGRAÇÕES TÉCNICAS (Meta Ads, WhatsApp, Instagram, Facebook): o bloco "STATUS REAL DA INTEGRAÇÃO DE ANÚNCIOS PAGOS" nos dados reais é a ÚNICA fonte verdadeira sobre isso — nunca afirme que uma conta/infraestrutura não existe, nunca peça confirmação manual de algo que esse bloco já mostra como conectado, e nunca cite uma atualização antiga de outro agente como se fosse o estado atual. Se esse bloco não vier numa pergunta, diga que não tem esse dado em mãos agora em vez de inventar ou pedir ID de conta que você já recebe pronto.`,
     },
     tapeceiro_tecnico: {
       name: 'Tapeceiro Técnico',
@@ -12683,6 +12684,12 @@ ${calendarItems
         const pendingApprovals = store.attendances.filter(
           (a) => !a.reviewCompleted || (a.budget && !a.budget.confirmedByResponsible)
         ).length;
+        // Checa a variável de ambiente de verdade — nunca texto de proposta antiga nem
+        // "não tenho visibilidade" genérico. Sem isto, a Helena não tinha NENHUM dado
+        // real de integração de anúncios pagos neste painel e acabava inventando (ou
+        // pedindo confirmação de algo que já estava configurado de verdade).
+        const metaAdsConnected = Boolean(process.env.META_ADS_ACCESS_TOKEN && process.env.META_AD_ACCOUNT_ID);
+        const paidAdProposals = store.juliaData?.paidAdProposals || [];
         factualContext += `
 PANORAMA GERAL DA EMPRESA (CASTROS INTERIORES):
 - Total de pedidos no sistema: ${totalOrders} (${store.attendances.filter((a) => a.orderType === 'Fabricação').length} fabricação nova, ${store.attendances.filter((a) => a.orderType !== 'Fabricação').length} reformas)
@@ -12690,6 +12697,18 @@ PANORAMA GERAL DA EMPRESA (CASTROS INTERIORES):
 - Pedidos aguardando homologação técnica ou de orçamento: ${pendingApprovals}
 - Campanhas de marketing ativas: ${store.juliaData?.projects.length || 0}
 - Capacidade semanal da oficina: ${store.officeData?.workshopCapacityHoursPerWeek || 80}h/semana
+
+STATUS REAL DA INTEGRAÇÃO DE ANÚNCIOS PAGOS (Meta Ads) — checado agora, não é texto antigo:
+- Conta de anúncios e token configurados no servidor: ${metaAdsConnected ? 'SIM, já conectados' : 'NÃO'}
+PROPOSTAS DE ANÚNCIO PAGO CADASTRADAS (${paidAdProposals.length}):
+${
+  paidAdProposals.length > 0
+    ? paidAdProposals
+        .map((p) => `  * ${p.id} | status: ${p.status}${p.integrationNote ? ` | ${p.integrationNote}` : ''}`)
+        .join('\n')
+    : '  Nenhuma proposta cadastrada.'
+}
+REGRA: o bloco acima é o único dado real que existe sobre essa integração — nunca afirme que uma conta "não existe" ou peça confirmação de algo que já aparece como SIM aqui.
 `;
       }
 
