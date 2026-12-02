@@ -15771,6 +15771,48 @@ Leia SOMENTE o que está realmente impresso no cupom — nunca invente item, qua
     }
   });
 
+  // Confirma a entrega de um pedido (reforma ou fabricação nova) — o cliente assina
+  // a ficha impressa (ver generateAttendanceDeliverySlipPdf), isso só registra no
+  // sistema que aconteceu, pra conferência futura. Nunca guarda a assinatura em si.
+  // Mesmo padrão já usado em PUT /api/juliano/sales/:id/delivery (venda do Juliano).
+  app.put('/api/orders/:id/delivery', (req, res) => {
+    try {
+      const store = loadStore();
+      const order = store.attendances.find((a) => a.id === req.params.id);
+      if (!order) {
+        res.status(404).json({ error: 'Pedido não encontrado.' });
+        return;
+      }
+      const { confirmedBy, notes } = req.body as { confirmedBy?: string; notes?: string };
+      const now = new Date().toISOString();
+      order.delivery = {
+        confirmedAt: now,
+        confirmedBy: confirmedBy?.trim() || undefined,
+        notes: notes?.trim() || undefined,
+      };
+      order.updatedAt = now;
+      order.auditHistory.unshift({
+        id: `aud-${Date.now()}`,
+        timestamp: now,
+        actor: confirmedBy || 'Responsável',
+        stage: 'Entrega',
+        action: 'Entrega confirmada',
+        details: notes || 'Cliente assinou a ficha de entrega.',
+      });
+      saveStore(store);
+      broadcastRealtimeEvent({
+        type: 'attendance:updated',
+        timestamp: now,
+        sourceStationName: 'Carla (Atendimento ao Cliente)',
+        attendance: order,
+      });
+      res.json({ ok: true, order });
+    } catch (error) {
+      console.error('Erro ao registrar entrega do pedido:', error);
+      res.status(500).json({ error: 'Erro ao registrar a entrega.' });
+    }
+  });
+
   // Mapeamento best-effort de FurnitureArea (11 áreas já existentes na vistoria de 11
   // áreas) para os 14 componentes novos da ficha de verificação — usado só para
   // pré-preencher condição/defeito quando já existe um achado prévio; nunca inventa

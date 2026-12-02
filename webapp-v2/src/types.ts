@@ -1051,6 +1051,16 @@ export interface AttendanceRecord {
 
   // Vista explodida (simulação ilustrativa) — acumulada, toda versão preservada.
   explodedViewSimulations?: ExplodedViewSimulation[];
+
+  // Confirmação de entrega (reforma ou fabricação nova) — o cliente assina a
+  // ficha impressa (ver generateAttendanceDeliverySlipPdf), isso só registra
+  // que a entrega aconteceu, pra conferência futura. Nunca guarda a assinatura
+  // em si. Mesmo padrão já usado em ProductSale.delivery (venda do Juliano).
+  delivery?: {
+    confirmedAt: string;
+    confirmedBy?: string;
+    notes?: string;
+  };
 }
 
 export type RawMaterialCategory =
