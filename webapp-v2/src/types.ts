@@ -1920,6 +1920,14 @@ export interface ProductSale {
   generalTransactionId?: string;
   createdAt: string;
   soldBy?: string;
+  // Confirmação de entrega — o cliente assina a ficha impressa (fora do sistema);
+  // isso só registra que a entrega aconteceu, pra conferência futura. Nunca
+  // guarda a assinatura em si, só quem conferiu e quando.
+  delivery?: {
+    confirmedAt: string;
+    confirmedBy?: string;
+    notes?: string;
+  };
 }
 
 export interface JulianoDepartmentData {

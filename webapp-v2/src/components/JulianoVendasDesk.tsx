@@ -10,10 +10,12 @@ import {
   Search,
   ImageIcon,
   Pencil,
+  Printer,
   X,
 } from 'lucide-react';
-import { ClientRecord, ProductSale, ProductSaleLead, ProductSalePaymentMethod, ReadyMadeProduct } from '../types';
+import { ClientRecord, ProductSale, ProductSaleLead, ProductSalePaymentMethod, ReadyMadeProduct, WorkshopSettings } from '../types';
 import { formatCurrencyBRL } from '../utils/calculations';
+import { generateProductDeliverySlipPdf } from '../utils/pdfGenerator';
 
 const PAYMENT_METHODS: ProductSalePaymentMethod[] = ['Pix', 'Dinheiro', 'Cartão', 'Transferência'];
 
@@ -74,6 +76,10 @@ export const JulianoVendasDesk: React.FC = () => {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [updatingLeadId, setUpdatingLeadId] = useState<string | null>(null);
+  const [settings, setSettings] = useState<WorkshopSettings | null>(null);
+  const [confirmingDeliveryId, setConfirmingDeliveryId] = useState<string | null>(null);
+  const [deliveryConfirmedByDraft, setDeliveryConfirmedByDraft] = useState<Record<string, string>>({});
+  const [savingDeliveryId, setSavingDeliveryId] = useState<string | null>(null);
 
   // Formulário de novo produto
   const [showNewProduct, setShowNewProduct] = useState(false);
@@ -120,20 +126,23 @@ export const JulianoVendasDesk: React.FC = () => {
     setIsLoading(true);
     setError(null);
     try {
-      const [productsRes, salesRes, leadsRes] = await Promise.all([
+      const [productsRes, salesRes, leadsRes, storeRes] = await Promise.all([
         fetch('/api/juliano/products'),
         fetch('/api/juliano/sales'),
         fetch('/api/juliano/leads'),
+        fetch('/api/store'),
       ]);
       const productsData = await productsRes.json();
       const salesData = await salesRes.json();
       const leadsData = await leadsRes.json();
+      const storeData = await storeRes.json();
       if (!productsRes.ok || !productsData.ok) throw new Error(productsData.error || 'Erro ao carregar catálogo.');
       if (!salesRes.ok || !salesData.ok) throw new Error(salesData.error || 'Erro ao carregar vendas.');
       if (!leadsRes.ok || !leadsData.ok) throw new Error(leadsData.error || 'Erro ao carregar leads.');
       setProducts(productsData.products || []);
       setSales(salesData.sales || []);
       setLeads(leadsData.leads || []);
+      if (storeRes.ok && storeData.settings) setSettings(storeData.settings);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao carregar dados do Juliano.');
     } finally {
@@ -155,6 +164,39 @@ export const JulianoVendasDesk: React.FC = () => {
       }
     } finally {
       setUpdatingLeadId(null);
+    }
+  };
+
+  const handleGenerateDeliverySlip = async (sale: ProductSale) => {
+    if (!settings) return;
+    let client: ClientRecord | undefined;
+    if (sale.clientId) {
+      try {
+        const res = await fetch(`/api/clients/${sale.clientId}`);
+        const data = await res.json();
+        if (res.ok && data.ok) client = data.client;
+      } catch {
+        // Sem cadastro vinculado ou falha de rede — a ficha sai só com o que a venda já tem.
+      }
+    }
+    generateProductDeliverySlipPdf(sale, client, settings);
+  };
+
+  const handleConfirmDelivery = async (saleId: string) => {
+    setSavingDeliveryId(saleId);
+    try {
+      const res = await fetch(`/api/juliano/sales/${saleId}/delivery`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmedBy: deliveryConfirmedByDraft[saleId] || undefined }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setSales((prev) => prev.map((s) => (s.id === saleId ? data.sale : s)));
+        setConfirmingDeliveryId(null);
+      }
+    } finally {
+      setSavingDeliveryId(null);
     }
   };
 
@@ -1111,7 +1153,7 @@ export const JulianoVendasDesk: React.FC = () => {
             <p className="text-xs text-[#6B6257]">Nenhuma venda registrada ainda.</p>
           ) : (
             sales.map((sale) => (
-              <div key={sale.id} className="p-2.5 rounded-lg border border-[#E5DEC9] bg-[#FAF8F5] text-xs">
+              <div key={sale.id} className="p-2.5 rounded-lg border border-[#E5DEC9] bg-[#FAF8F5] text-xs space-y-2">
                 <div className="flex justify-between items-start">
                   <div>
                     <p className="font-bold text-[#181512]">
@@ -1125,6 +1167,53 @@ export const JulianoVendasDesk: React.FC = () => {
                     <p className="font-bold text-[#9A7138]">{formatCurrencyBRL(sale.totalCents)}</p>
                     <p className="text-[10px] text-[#6B6257]">{sale.paymentMethod}</p>
                   </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#E5DEC9]">
+                  <button
+                    type="button"
+                    disabled={!settings}
+                    onClick={() => handleGenerateDeliverySlip(sale)}
+                    className="px-2.5 py-1.5 rounded border border-[#D6CFC5] bg-white hover:bg-[#F3EFE6] text-[11px] font-semibold text-[#181512] flex items-center gap-1 disabled:opacity-40"
+                  >
+                    <Printer className="w-3 h-3" />
+                    Ficha de Entrega (PDF)
+                  </button>
+
+                  {sale.delivery ? (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
+                      Entregue em {new Date(sale.delivery.confirmedAt).toLocaleDateString('pt-BR')}
+                      {sale.delivery.confirmedBy ? ` — ${sale.delivery.confirmedBy}` : ''}
+                    </span>
+                  ) : confirmingDeliveryId === sale.id ? (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        placeholder="Quem conferiu"
+                        value={deliveryConfirmedByDraft[sale.id] || ''}
+                        onChange={(e) =>
+                          setDeliveryConfirmedByDraft((prev) => ({ ...prev, [sale.id]: e.target.value }))
+                        }
+                        className="w-28 px-1.5 py-1 rounded border border-[#D6CFC5] text-[11px]"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingDeliveryId === sale.id}
+                        onClick={() => handleConfirmDelivery(sale.id)}
+                        className="px-2.5 py-1.5 rounded bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-[11px] font-semibold"
+                      >
+                        Confirmar
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmingDeliveryId(sale.id)}
+                      className="px-2.5 py-1.5 rounded border border-[#D6CFC5] bg-white hover:bg-[#F3EFE6] text-[11px] font-semibold text-[#181512]"
+                    >
+                      Registrar Entrega
+                    </button>
+                  )}
                 </div>
               </div>
             ))

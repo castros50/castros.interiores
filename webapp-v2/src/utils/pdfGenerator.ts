@@ -23,6 +23,8 @@ import {
   ReadyMadeProductManual,
   ReadyMadeExplodedView,
   MaterialCatalogItem,
+  ProductSale,
+  ClientRecord,
 } from '../types';
 import {
   calculateBudgetSummary,
@@ -4005,4 +4007,139 @@ export function generateOrderBudgetSheetPdf(
 
   addLegalFooter(doc, settings, `Atendimento ${order.attendanceNumber}`);
   doc.save(`Ficha_Pedido_Orcamento_${order.attendanceNumber}.pdf`);
+}
+
+// Ficha de entrega de produto pronto (venda do Juliano) — o cliente assina
+// confirmando que recebeu o produto, pra conferência futura. Cabeçalho com os
+// dados reais do cadastro do cliente (quando vinculado); nunca inventa
+// endereço/telefone que o cadastro não tenha.
+export function generateProductDeliverySlipPdf(
+  sale: ProductSale,
+  client: ClientRecord | undefined,
+  settings: WorkshopSettings
+): void {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+
+  doc.setFillColor(24, 21, 18);
+  doc.rect(15, 14, 180, 24, 'F');
+  drawCastrosLogoMark(doc, 23.5, 26, 6.5);
+  doc.setTextColor(249, 246, 240);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.text(
+    `${(settings.workshopName || 'CASTROS INTERIORES').toUpperCase()} — FICHA DE ENTREGA`,
+    34,
+    24
+  );
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(212, 185, 140);
+  doc.text(
+    `Venda: ${sale.saleNumber}   |   Emitido em ${new Date().toLocaleDateString('pt-BR')}`,
+    34,
+    31.5
+  );
+
+  let cursorY = 46;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(87, 83, 78);
+  doc.text(
+    [
+      `${COMPANY_LEGAL_INFO.legalName} — CNPJ ${COMPANY_LEGAL_INFO.cnpj}`,
+      COMPANY_LEGAL_INFO.addressLine,
+    ],
+    15,
+    cursorY
+  );
+  cursorY += 14;
+
+  // 1. Dados do cliente (cabeçalho do cadastro)
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(28, 25, 23);
+  doc.text('1. DADOS DO CLIENTE', 15, cursorY);
+  cursorY += 3;
+
+  const addressLine = client
+    ? [
+        client.address.street,
+        client.address.number,
+        client.address.complement,
+        client.address.neighborhood,
+      ]
+        .filter(Boolean)
+        .join(', ') || undefined
+    : undefined;
+  const cityStateLine = client
+    ? [client.address.city, client.address.state].filter(Boolean).join(' - ') || undefined
+    : undefined;
+
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: 15, right: 15 },
+    theme: 'grid',
+    styles: { fontSize: 8.5, cellPadding: 2.5, textColor: [28, 25, 23], lineColor: [220, 214, 205] },
+    body: [
+      ['Cliente', formatMissingText(sale.clientName), 'Telefone', formatMissingText(sale.clientPhone || client?.phone)],
+      ['Endereço', formatMissingText(addressLine), 'Cidade/UF', formatMissingText(cityStateLine)],
+      ['CEP', formatMissingText(client?.address.cep), 'E-mail', formatMissingText(client?.email)],
+    ],
+  });
+  cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 7;
+
+  // 2. Itens entregues
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(28, 25, 23);
+  doc.text('2. PRODUTOS ENTREGUES', 15, cursorY);
+  cursorY += 3;
+
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: 15, right: 15 },
+    theme: 'grid',
+    styles: { fontSize: 8.5, cellPadding: 2.5, textColor: [28, 25, 23] },
+    headStyles: { fillColor: [45, 40, 35], textColor: [255, 255, 255] },
+    head: [['Produto', 'Quantidade', 'Valor Unit.', 'Valor Total']],
+    body: sale.items.map((it) => [
+      it.productName,
+      String(it.quantity),
+      formatCurrencyBRL(it.unitPriceCents),
+      formatCurrencyBRL(it.unitPriceCents * it.quantity),
+    ]),
+  });
+  cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 2;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(28, 25, 23);
+  doc.text(`Total da Venda: ${formatCurrencyBRL(sale.totalCents)}`, 15, cursorY + 5);
+  cursorY += 16;
+
+  // 3. Declaração e assinatura
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.text('3. CONFIRMAÇÃO DE RECEBIMENTO', 15, cursorY);
+  cursorY += 6;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  const declarationText = `Eu, ${sale.clientName || 'o(a) cliente abaixo assinado(a)'}, declaro que recebi o(s) produto(s) acima descrito(s), nesta data, em perfeito estado e conforme combinado.`;
+  const declarationLines = doc.splitTextToSize(declarationText, 180);
+  doc.text(declarationLines, 15, cursorY);
+  cursorY += declarationLines.length * 5 + 20;
+
+  doc.setDrawColor(180, 170, 155);
+  doc.line(25, cursorY, 110, cursorY);
+  doc.setFontSize(8);
+  doc.setTextColor(100, 95, 90);
+  doc.text('Assinatura do Cliente', 67.5, cursorY + 4, { align: 'center' });
+
+  doc.line(130, cursorY, 185, cursorY);
+  doc.text('Data', 157.5, cursorY + 4, { align: 'center' });
+
+  addLegalFooter(doc, settings, `Venda ${sale.saleNumber}`);
+  doc.save(`Ficha_Entrega_${sale.saleNumber}.pdf`);
 }

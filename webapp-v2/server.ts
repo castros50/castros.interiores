@@ -5867,6 +5867,16 @@ async function startServer() {
     res.json({ ok: true, clients: matches.slice(0, 50) });
   });
 
+  app.get('/api/clients/:id', (req, res) => {
+    const store = loadStore();
+    const client = (store.clients || []).find((c) => c.id === req.params.id);
+    if (!client) {
+      res.status(404).json({ error: 'Cliente não encontrado.' });
+      return;
+    }
+    res.json({ ok: true, client });
+  });
+
   app.post('/api/clients', (req, res) => {
     try {
       const store = loadStore();
@@ -11362,6 +11372,38 @@ Sua tarefa agora é montar o manual de execução de um produto pronto do catál
     } catch (error) {
       console.error('Erro ao atualizar lead do Juliano:', error);
       res.status(500).json({ error: error instanceof Error ? error.message : 'Erro ao atualizar o lead.' });
+    }
+  });
+
+  // Confirma a entrega de uma venda de produto pronto — o cliente assina a ficha
+  // impressa (ver generateProductDeliverySlipPdf), isso só registra no sistema que
+  // aconteceu, pra conferência futura. Nunca guarda a assinatura em si.
+  app.put('/api/juliano/sales/:id/delivery', (req, res) => {
+    try {
+      const store = loadStore();
+      const julianoData = getJulianoData(store);
+      const sale = julianoData.sales.find((s) => s.id === req.params.id);
+      if (!sale) {
+        res.status(404).json({ error: 'Venda não encontrada.' });
+        return;
+      }
+      const { confirmedBy, notes } = req.body as { confirmedBy?: string; notes?: string };
+      sale.delivery = {
+        confirmedAt: new Date().toISOString(),
+        confirmedBy: confirmedBy?.trim() || undefined,
+        notes: notes?.trim() || undefined,
+      };
+      saveStore(store);
+      broadcastRealtimeEvent({
+        type: 'juliano:updated',
+        timestamp: new Date().toISOString(),
+        sourceDeviceId: (req.headers['x-device-id'] as string) || undefined,
+        julianoData,
+      });
+      res.json({ ok: true, sale });
+    } catch (error) {
+      console.error('Erro ao registrar entrega da venda:', error);
+      res.status(500).json({ error: error instanceof Error ? error.message : 'Erro ao registrar a entrega.' });
     }
   });
 
