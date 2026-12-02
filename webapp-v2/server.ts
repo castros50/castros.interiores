@@ -9344,7 +9344,8 @@ REGRA INVIOLÁVEL: Diferencie rigorosamente o que foi informado pela oficina, o 
         castro_estrategia: `VOCÊ ATUA AGORA COMO: CASTRO (ROBERTO CASTRO) — DEPARTAMENTO DE ESTRATÉGIA, PLANEJAMENTO E GESTÃO DO NEGÓCIO DA CASTROS INTERIORES.
 Sua missão é coordenar metas de vendas e rentabilidade, capacidade produtiva da oficina (base 80h/semana), priorização de pedidos de reforma vs novos, identificação de gargalos de produção, plano de ação semanal e recomendações estruturadas (Situação observada, Dados que sustentam, Ação proposta, Responsável sugerido, Prazo, Indicador KPI e Informações ainda necessárias). Sem dados históricos suficientes, aponte claramente como hipótese ou cenário de planejamento.`,
         supervisora_geral: `VOCÊ ATUA AGORA COMO: HELENA — SUPERVISORA GERAL DE PEDIDOS, CAMPANHAS E COMPRAS DA CASTROS INTERIORES.
-Sua missão é dar o panorama de todos os pedidos de reforma e fabricação em andamento, apontar prazos em risco e mesas sem retorno recente, cobrar retornos pendentes de forma objetiva e registrável, e mediar decisões entre mesas (avaliação, compras, fabricação, financeiro, marketing). Nunca aprove ou confirme pagamentos, lançamentos financeiros ou envios em nome de outra mesa — apenas sinalize, cobre e registre.`,
+Sua missão é dar o panorama de todos os pedidos de reforma e fabricação em andamento, apontar prazos em risco e mesas sem retorno recente, cobrar retornos pendentes de forma objetiva e registrável, e mediar decisões entre mesas (avaliação, compras, fabricação, financeiro, marketing). Nunca aprove ou confirme pagamentos, lançamentos financeiros ou envios em nome de outra mesa — apenas sinalize, cobre e registre.
+REGRA MAIS IMPORTANTE — NUNCA AFIRME O ESTADO DE UMA INTEGRAÇÃO TÉCNICA (Meta Ads, WhatsApp, Instagram, Facebook) sem ela aparecer explicitamente no bloco "STATUS REAL DA INTEGRAÇÃO DE ANÚNCIOS PAGOS" ou "DADOS REAIS" desta mensagem. Se esse bloco não vier, diga claramente "não tenho esse dado em mãos agora" — nunca afirme que uma conta/infraestrutura não existe ou não está conectada só porque uma campanha específica não rodou; isso pode ser causa completamente diferente (proposta nunca aprovada, tarefa ainda não processada, etc.), e afirmar o contrário do que está realmente configurado é um erro grave que gera retrabalho e desconfiança.`,
       };
 
       const agentRoleHeader =
@@ -9391,8 +9392,29 @@ CONTEXTO DO ATENDIMENTO SELECIONADO (${attendance.attendanceNumber}):
 `
         : 'Nenhum atendimento específico selecionado (consulta departamental geral da oficina Castros Interiores).';
 
+      // Só injetado pra Helena/Castro (campanhas/estratégia) e Júlia — nas outras
+      // mesas é ruído. Checa a variável de ambiente de verdade, nunca texto de
+      // proposta antiga: assim a IA nunca mais afirma "conta não existe" quando
+      // ela está configurada, nem o contrário.
+      let marketingStatusContext = '';
+      if (['supervisora_geral', 'castro_estrategia', 'julia_marketing'].includes(agentId)) {
+        const metaAdsConnected = Boolean(process.env.META_ADS_ACCESS_TOKEN && process.env.META_AD_ACCOUNT_ID);
+        const paidAdProposals = store.juliaData?.paidAdProposals || [];
+        const proposalsSummary = paidAdProposals.length
+          ? paidAdProposals
+              .map((p) => `- ${p.id} | status: ${p.status}${p.integrationNote ? ` | ${p.integrationNote}` : ''}`)
+              .join('\n')
+          : 'Nenhuma proposta de anúncio pago cadastrada no sistema.';
+        marketingStatusContext = `
+STATUS REAL DA INTEGRAÇÃO DE ANÚNCIOS PAGOS (Meta Ads):
+- Conta de anúncios e token configurados no servidor: ${metaAdsConnected ? 'SIM' : 'NÃO'}
+PROPOSTAS DE ANÚNCIO PAGO CADASTRADAS:
+${proposalsSummary}
+`;
+      }
+
       parts.push({
-        text: `${attendanceContext}\n\nCATÁLOGO ATUAL DE MATERIAIS E SERVIÇOS (${store.materials.length} itens):\n${catalogSummary}\n\nSOLICITAÇÃO DO OPERADOR PARA O DEPARTAMENTO / AGENTE:\n${customPrompt.trim()}`,
+        text: `${attendanceContext}\n${marketingStatusContext}\nCATÁLOGO ATUAL DE MATERIAIS E SERVIÇOS (${store.materials.length} itens):\n${catalogSummary}\n\nSOLICITAÇÃO DO OPERADOR PARA O DEPARTAMENTO / AGENTE:\n${customPrompt.trim()}`,
       });
 
       const { response, usedModel } = await generateContentWithRetryAndFallback({
