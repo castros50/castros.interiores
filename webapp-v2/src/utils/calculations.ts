@@ -1,4 +1,46 @@
-import { BudgetData, BudgetLineCategory, BudgetLineItem } from '../types';
+import { BudgetData, BudgetLineCategory, BudgetLineItem, MaterialCatalogItem } from '../types';
+
+// Palavras curtas/comuns demais pra servirem de indício de que dois nomes de
+// material são o mesmo item (ex: "de", "com", "ou") — ignoradas na comparação.
+const MATERIAL_NAME_STOPWORDS = new Set([
+  'de', 'da', 'do', 'das', 'dos', 'com', 'ou', 'e', 'em', 'a', 'o', 'para', 'sem',
+]);
+
+export function tokenizeMaterialName(name: string): string[] {
+  return name
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '') // remove acentos pra "nálon" bater com "nylon"-like variações
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length > 2 && !MATERIAL_NAME_STOPWORDS.has(token));
+}
+
+// Sugestão (nunca aplicação automática) de preço do catálogo de compras pra um
+// material da ficha de fabricação — os nomes raramente batem palavra por
+// palavra (ex: "Corvino/Courino Preto" na ficha vs "Courvir Uruguaio" no
+// catálogo), então compara por sobreposição de palavras-chave significativas
+// em vez de exigir substring exata, e escolhe o item do catálogo com mais
+// palavras em comum. Usado tanto na ficha de fabricação (sugestão de preço)
+// quanto na lista de materiais faltantes em PDF (indicar fornecedor real).
+export function findBestCatalogMatch(
+  materialName: string | undefined,
+  catalog: MaterialCatalogItem[]
+): MaterialCatalogItem | undefined {
+  const materialTokens = tokenizeMaterialName(materialName || '');
+  if (materialTokens.length === 0) return undefined;
+
+  let bestMatch: MaterialCatalogItem | undefined;
+  let bestScore = 0;
+  for (const item of catalog) {
+    const catalogTokens = new Set(tokenizeMaterialName(item.name));
+    const overlap = materialTokens.filter((t) => catalogTokens.has(t)).length;
+    if (overlap > bestScore) {
+      bestScore = overlap;
+      bestMatch = item;
+    }
+  }
+  return bestMatch;
+}
 
 export interface CategoryCostBreakdown {
   category: BudgetLineCategory;

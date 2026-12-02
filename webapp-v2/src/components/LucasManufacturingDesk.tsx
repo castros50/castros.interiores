@@ -27,7 +27,7 @@ import {
   WorkshopSettings,
 } from '../types';
 import { formatCurrencyBRL } from '../utils/calculations';
-import { generateFabricationShoppingListPdf } from '../utils/pdfGenerator';
+import { generateFabricationShoppingListPdf, generateMissingMaterialsPdf } from '../utils/pdfGenerator';
 import { AgentPortrait } from './AgentPortrait';
 import { ProductTechnicalEvaluationForm } from './ProductTechnicalEvaluationForm';
 import { InspectionSheetForm } from './InspectionSheetForm';
@@ -816,14 +816,24 @@ export const LucasManufacturingDesk: React.FC<LucasManufacturingDeskProps> = ({
                       : 'Gerar Lista de Compras com IA'}
                 </button>
                 {(project.materialRequirements || []).length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => generateFabricationShoppingListPdf(order, settings)}
-                    className="px-3.5 py-2 rounded-lg bg-white hover:bg-[#FAF7F2] border border-[#D6CFC5] text-xs font-semibold text-[#181512] flex items-center gap-1.5"
-                  >
-                    <Printer className="w-3.5 h-3.5" />
-                    Imprimir / Exportar Lista
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => generateFabricationShoppingListPdf(order, settings)}
+                      className="px-3.5 py-2 rounded-lg bg-white hover:bg-[#FAF7F2] border border-[#D6CFC5] text-xs font-semibold text-[#181512] flex items-center gap-1.5"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      Imprimir / Exportar Lista
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => generateMissingMaterialsPdf(order, materialsCatalog, settings)}
+                      className="px-3.5 py-2 rounded-lg bg-white hover:bg-[#FAF7F2] border border-[#9A7138] text-xs font-semibold text-[#9A7138] flex items-center gap-1.5"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      Baixar Lista de Materiais Faltando (PDF)
+                    </button>
+                  </>
                 )}
                 {generateListError && (
                   <span className="text-xs text-red-700 font-medium">{generateListError}</span>

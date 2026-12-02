@@ -22,12 +22,14 @@ import {
   ReadyMadeProduct,
   ReadyMadeProductManual,
   ReadyMadeExplodedView,
+  MaterialCatalogItem,
 } from '../types';
 import {
   calculateBudgetSummary,
   calculateLineItemTotal,
   formatCurrencyBRL,
   formatMissingText,
+  findBestCatalogMatch,
 } from './calculations';
 
 // Dados legais da empresa (CCMEI), usados no cabeçalho dos documentos oficiais
@@ -1383,6 +1385,112 @@ export function generateFabricationShoppingListPdf(
 
   addPageNumbersAndFooter(doc, true, order.attendanceNumber);
   doc.save(`Lista_Compras_Fabricacao_${order.attendanceNumber}.pdf`);
+}
+
+// Lista SÓ dos materiais que realmente faltam comprar (estoque disponível menor
+// que o necessário), pronta pra imprimir e levar ao fornecedor — gerada direto
+// dos dados reais (plano de corte), nunca por IA, pra nunca inventar fornecedor
+// ou preço que não exista de verdade no catálogo. Funciona tanto com a ficha
+// preenchida na mesa do Lucas (materialRequirements) quanto no assistente
+// legado de 8 etapas (materials) — são dois campos para a mesma lista.
+export function generateMissingMaterialsPdf(
+  order: AttendanceRecord,
+  materialsCatalog: MaterialCatalogItem[],
+  settings: WorkshopSettings
+): void {
+  const allItems: ManufacturingMaterialRequirement[] =
+    (order.manufacturingData?.materials && order.manufacturingData.materials.length > 0
+      ? order.manufacturingData.materials
+      : order.manufacturingData?.materialRequirements) || [];
+
+  const missingItems = allItems.filter((item) => {
+    const qty =
+      item.totalRequired ?? item.totalOrderRequirement ?? item.requiredPerProduct ?? item.quantityPerUnit ?? 0;
+    const toBuy = item.toPurchaseQuantity ?? Math.max(0, qty - (item.availableStock ?? 0));
+    return toBuy > 0;
+  });
+
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+
+  doc.setFillColor(24, 21, 18);
+  doc.rect(15, 14, 180, 24, 'F');
+  drawCastrosLogoMark(doc, 23.5, 26, 6.5);
+  doc.setTextColor(249, 246, 240);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  doc.text(
+    `${(settings.workshopName || 'CASTROS INTERIORES').toUpperCase()} — MATERIAIS FALTANDO`,
+    34,
+    23
+  );
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(212, 185, 140);
+  doc.text(
+    `Pedido: ${order.attendanceNumber}   |   Emissão: ${new Date().toLocaleDateString('pt-BR')}`,
+    34,
+    30
+  );
+  doc.text(`Cliente: ${formatMissingText(order.clientName)}`, 34, 35);
+
+  let cursorY = 46;
+
+  doc.setFont('helvetica', 'italic');
+  doc.setFontSize(8);
+  doc.setTextColor(87, 83, 78);
+  doc.text(
+    'Só os itens com estoque insuficiente pro pedido. Fornecedor e preço só aparecem quando vêm do catálogo real — confira antes de pagar.',
+    15,
+    cursorY,
+    { maxWidth: 180 }
+  );
+  cursorY += 10;
+
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: 15, right: 15 },
+    theme: 'grid',
+    styles: { fontSize: 8, cellPadding: 2.5, textColor: [28, 25, 23], lineColor: [220, 214, 205], overflow: 'linebreak' },
+    headStyles: { fillColor: [45, 40, 35], textColor: [255, 255, 255], fontStyle: 'bold', fontSize: 7.5 },
+    head: [['Material e Especificação', 'Qtd. a Comprar', 'Unid.', 'Fornecedor (catálogo)', 'Preço Unit. (catálogo)']],
+    body:
+      missingItems.length > 0
+        ? missingItems.map((item) => {
+            const name = item.materialName || item.name || 'Material';
+            const qty =
+              item.totalRequired ?? item.totalOrderRequirement ?? item.requiredPerProduct ?? item.quantityPerUnit ?? 0;
+            const toBuy = item.toPurchaseQuantity ?? Math.max(0, qty - (item.availableStock ?? 0));
+            const catalogMatch = findBestCatalogMatch(name, materialsCatalog);
+            return [
+              { content: `${name}${item.specification ? `\n${item.specification}` : ''}` },
+              `${toBuy}`,
+              item.unit || item.consumptionUnit || 'un',
+              catalogMatch ? `${catalogMatch.name}\n${catalogMatch.supplier || 'sem fornecedor cadastrado'}` : 'Não cadastrado no catálogo',
+              catalogMatch ? formatCurrencyBRL(catalogMatch.unitCostCents) : '—',
+            ];
+          })
+        : [['Nenhum material faltando — estoque suficiente para este pedido.', '', '', '', '']],
+    columnStyles: {
+      0: { cellWidth: 60 },
+      1: { cellWidth: 22, halign: 'right' },
+      2: { cellWidth: 16 },
+      3: { cellWidth: 52 },
+      4: { cellWidth: 30, halign: 'right' },
+    },
+  });
+  cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 8;
+
+  if (cursorY > 255) {
+    doc.addPage();
+    cursorY = 20;
+  }
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.text('Assinatura do Comprador: _______________________________________', 15, cursorY);
+  doc.text('Data: ____/____/______', 150, cursorY);
+
+  addPageNumbersAndFooter(doc, true, order.attendanceNumber);
+  doc.save(`Materiais_Faltando_${order.attendanceNumber}.pdf`);
 }
 
 // Ordem de serviço de produção (Henrique) — documento pra entregar na bancada

@@ -39,50 +39,10 @@ import {
   PhotoCategory,
   DepartmentId,
 } from '../types';
-import { formatCurrencyBRL } from '../utils/calculations';
+import { formatCurrencyBRL, findBestCatalogMatch } from '../utils/calculations';
+import { generateMissingMaterialsPdf } from '../utils/pdfGenerator';
 import { ResilientImage, PhotoLightboxModal } from './ResilientImage';
 import { CameraModal } from './CameraModal';
-
-// Palavras curtas/comuns demais pra servirem de indício de que dois nomes de
-// material são o mesmo item (ex: "de", "com", "ou") — ignoradas na comparação.
-const MATERIAL_NAME_STOPWORDS = new Set([
-  'de', 'da', 'do', 'das', 'dos', 'com', 'ou', 'e', 'em', 'a', 'o', 'para', 'sem',
-]);
-
-function tokenizeMaterialName(name: string): string[] {
-  return name
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '') // remove acentos pra "nálon" bater com "nylon"-like variações
-    .split(/[^a-z0-9]+/)
-    .filter((token) => token.length > 2 && !MATERIAL_NAME_STOPWORDS.has(token));
-}
-
-// Sugestão (nunca aplicação automática) de preço do catálogo de compras pra um
-// material da ficha de fabricação — os nomes raramente batem palavra por
-// palavra (ex: "Corvino/Courino Preto" na ficha vs "Courvir Uruguaio" no
-// catálogo), então compara por sobreposição de palavras-chave significativas
-// em vez de exigir substring exata, e escolhe o item do catálogo com mais
-// palavras em comum.
-function findBestCatalogMatch(
-  materialName: string | undefined,
-  catalog: MaterialCatalogItem[]
-): MaterialCatalogItem | undefined {
-  const materialTokens = tokenizeMaterialName(materialName || '');
-  if (materialTokens.length === 0) return undefined;
-
-  let bestMatch: MaterialCatalogItem | undefined;
-  let bestScore = 0;
-  for (const item of catalog) {
-    const catalogTokens = new Set(tokenizeMaterialName(item.name));
-    const overlap = materialTokens.filter((t) => catalogTokens.has(t)).length;
-    if (overlap > bestScore) {
-      bestScore = overlap;
-      bestMatch = item;
-    }
-  }
-  return bestMatch;
-}
 
 interface ManufacturingWorkspaceProps {
   attendance: AttendanceRecord;
@@ -1548,6 +1508,16 @@ export const ManufacturingWorkspace: React.FC<ManufacturingWorkspaceProps> = ({
                   Consumo Total vs Estoque Disponível
                 </span>
               </h3>
+
+              <button
+                type="button"
+                onClick={() => generateMissingMaterialsPdf(attendance, materialsCatalog, settings)}
+                disabled={!project.materials || project.materials.length === 0}
+                className="px-3 py-1.5 rounded-lg border border-[#9A7138] text-[#9A7138] text-[11px] font-semibold hover:bg-[#9A7138]/10 disabled:opacity-40 flex items-center gap-1.5"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                Baixar Lista de Materiais Faltando (PDF)
+              </button>
 
               <div className="overflow-x-auto border border-[#E5DEC9] rounded-xl">
                 <table className="w-full text-left border-collapse text-xs">
