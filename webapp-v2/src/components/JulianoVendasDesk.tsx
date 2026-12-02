@@ -12,7 +12,7 @@ import {
   Pencil,
   X,
 } from 'lucide-react';
-import { ClientRecord, ProductSale, ProductSalePaymentMethod, ReadyMadeProduct } from '../types';
+import { ClientRecord, ProductSale, ProductSaleLead, ProductSalePaymentMethod, ReadyMadeProduct } from '../types';
 import { formatCurrencyBRL } from '../utils/calculations';
 
 const PAYMENT_METHODS: ProductSalePaymentMethod[] = ['Pix', 'Dinheiro', 'Cartão', 'Transferência'];
@@ -69,9 +69,11 @@ async function fileToDataUrl(file: File): Promise<string> {
 export const JulianoVendasDesk: React.FC = () => {
   const [products, setProducts] = useState<ReadyMadeProduct[]>([]);
   const [sales, setSales] = useState<ProductSale[]>([]);
-  const [tab, setTab] = useState<'catalogo' | 'venda' | 'historico'>('catalogo');
+  const [leads, setLeads] = useState<ProductSaleLead[]>([]);
+  const [tab, setTab] = useState<'catalogo' | 'venda' | 'historico' | 'leads'>('catalogo');
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [updatingLeadId, setUpdatingLeadId] = useState<string | null>(null);
 
   // Formulário de novo produto
   const [showNewProduct, setShowNewProduct] = useState(false);
@@ -118,20 +120,41 @@ export const JulianoVendasDesk: React.FC = () => {
     setIsLoading(true);
     setError(null);
     try {
-      const [productsRes, salesRes] = await Promise.all([
+      const [productsRes, salesRes, leadsRes] = await Promise.all([
         fetch('/api/juliano/products'),
         fetch('/api/juliano/sales'),
+        fetch('/api/juliano/leads'),
       ]);
       const productsData = await productsRes.json();
       const salesData = await salesRes.json();
+      const leadsData = await leadsRes.json();
       if (!productsRes.ok || !productsData.ok) throw new Error(productsData.error || 'Erro ao carregar catálogo.');
       if (!salesRes.ok || !salesData.ok) throw new Error(salesData.error || 'Erro ao carregar vendas.');
+      if (!leadsRes.ok || !leadsData.ok) throw new Error(leadsData.error || 'Erro ao carregar leads.');
       setProducts(productsData.products || []);
       setSales(salesData.sales || []);
+      setLeads(leadsData.leads || []);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao carregar dados do Juliano.');
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const handleUpdateLeadStatus = async (leadId: string, status: ProductSaleLead['status']) => {
+    setUpdatingLeadId(leadId);
+    try {
+      const res = await fetch(`/api/juliano/leads/${leadId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        setLeads((prev) => prev.map((l) => (l.id === leadId ? data.lead : l)));
+      }
+    } finally {
+      setUpdatingLeadId(null);
     }
   };
 
@@ -460,6 +483,11 @@ export const JulianoVendasDesk: React.FC = () => {
           { id: 'catalogo' as const, label: 'Catálogo', icon: Package },
           { id: 'venda' as const, label: 'Nova Venda', icon: ShoppingCart },
           { id: 'historico' as const, label: `Histórico (${sales.length})`, icon: CheckCircle2 },
+          {
+            id: 'leads' as const,
+            label: `Leads da Carla (${leads.filter((l) => l.status === 'pendente').length})`,
+            icon: Send,
+          },
         ].map(({ id, label, icon: Icon }) => (
           <button
             key={id}
@@ -1077,7 +1105,7 @@ export const JulianoVendasDesk: React.FC = () => {
             {isSavingSale ? 'Registrando...' : 'Confirmar Venda'}
           </button>
         </div>
-      ) : (
+      ) : tab === 'historico' ? (
         <div className="space-y-2">
           {sales.length === 0 ? (
             <p className="text-xs text-[#6B6257]">Nenhuma venda registrada ainda.</p>
@@ -1098,6 +1126,83 @@ export const JulianoVendasDesk: React.FC = () => {
                     <p className="text-[10px] text-[#6B6257]">{sale.paymentMethod}</p>
                   </div>
                 </div>
+              </div>
+            ))
+          )}
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <p className="text-xs text-[#6B6257]">
+            Clientes que a Carla identificou querendo comprar um produto pronto (WhatsApp ou atendimento
+            manual) — ela não fecha a venda sozinha, só avisa aqui pra você continuar o contato.
+          </p>
+          {leads.length === 0 ? (
+            <p className="text-xs text-[#6B6257]">Nenhum lead registrado ainda.</p>
+          ) : (
+            leads.map((lead) => (
+              <div key={lead.id} className="p-3 rounded-lg border border-[#E5DEC9] bg-[#FAF8F5] text-xs space-y-2">
+                <div className="flex justify-between items-start gap-2">
+                  <div>
+                    <p className="font-bold text-[#181512]">
+                      {lead.clientName}
+                      {lead.clientPhone ? ` — ${lead.clientPhone}` : ''}
+                    </p>
+                    <p className="text-[#57534E]">{lead.interestDescription}</p>
+                    {lead.sourceAttendanceNumber && (
+                      <p className="text-[10px] text-[#6B6257]">Atendimento de origem: {lead.sourceAttendanceNumber}</p>
+                    )}
+                    <p className="text-[10px] text-[#6B6257]">{new Date(lead.createdAt).toLocaleString('pt-BR')}</p>
+                  </div>
+                  <span
+                    className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      lead.status === 'pendente'
+                        ? 'bg-amber-100 text-amber-800'
+                        : lead.status === 'contatado'
+                        ? 'bg-blue-100 text-blue-800'
+                        : lead.status === 'convertida'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-stone-200 text-stone-700'
+                    }`}
+                  >
+                    {lead.status === 'pendente'
+                      ? 'Pendente'
+                      : lead.status === 'contatado'
+                      ? 'Contatado'
+                      : lead.status === 'convertida'
+                      ? 'Convertida em venda'
+                      : 'Descartada'}
+                  </span>
+                </div>
+                {lead.status !== 'convertida' && lead.status !== 'descartada' && (
+                  <div className="flex gap-2">
+                    {lead.status === 'pendente' && (
+                      <button
+                        type="button"
+                        disabled={updatingLeadId === lead.id}
+                        onClick={() => handleUpdateLeadStatus(lead.id, 'contatado')}
+                        className="px-2.5 py-1.5 rounded border border-[#D6CFC5] bg-white hover:bg-[#F3EFE6] text-[11px] font-semibold text-[#181512]"
+                      >
+                        Marcar Contatado
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={updatingLeadId === lead.id}
+                      onClick={() => handleUpdateLeadStatus(lead.id, 'convertida')}
+                      className="px-2.5 py-1.5 rounded bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-[11px] font-semibold"
+                    >
+                      Convertida em Venda
+                    </button>
+                    <button
+                      type="button"
+                      disabled={updatingLeadId === lead.id}
+                      onClick={() => handleUpdateLeadStatus(lead.id, 'descartada')}
+                      className="px-2.5 py-1.5 rounded border border-[#D6CFC5] bg-white hover:bg-red-50 text-[11px] font-semibold text-red-700"
+                    >
+                      Descartar
+                    </button>
+                  </div>
+                )}
               </div>
             ))
           )}

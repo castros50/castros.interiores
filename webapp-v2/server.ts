@@ -180,6 +180,7 @@ import type {
   ProductSale,
   ProductSaleItem,
   ProductSalePaymentMethod,
+  ProductSaleLead,
   HenriqueDepartmentData,
   ProductionOrder,
   ProductionOrderStatus,
@@ -1483,7 +1484,39 @@ function getDefaultJulianoData(): JulianoDepartmentData {
   return {
     products: [],
     sales: [],
+    leads: [],
   };
+}
+
+// A Carla não tem mesa técnica pra encaminhar quando o cliente quer comprar um
+// produto já pronto (o Juliano trabalha com catálogo/venda direta, não com o
+// pipeline de atendimento) — isso só registra um aviso acionável pro Juliano
+// continuar o contato, nunca abre uma venda sozinha (preço/pagamento exigem
+// conferência humana).
+function createProductSaleLead(
+  store: PersistentStore,
+  input: {
+    clientName: string;
+    clientPhone?: string;
+    interestDescription: string;
+    sourceAttendanceId?: string;
+    sourceAttendanceNumber?: string;
+  }
+): ProductSaleLead {
+  const julianoData = getJulianoData(store);
+  if (!Array.isArray(julianoData.leads)) julianoData.leads = [];
+  const lead: ProductSaleLead = {
+    id: `lead-${Date.now()}`,
+    clientName: input.clientName,
+    clientPhone: input.clientPhone,
+    interestDescription: input.interestDescription,
+    sourceAttendanceId: input.sourceAttendanceId,
+    sourceAttendanceNumber: input.sourceAttendanceNumber,
+    status: 'pendente',
+    createdAt: new Date().toISOString(),
+  };
+  julianoData.leads.unshift(lead);
+  return lead;
 }
 
 // Garante store.julianoData presente, mesmo padrão defensivo já usado para
@@ -2348,7 +2381,7 @@ SE FOR REFORMA (reparo/revestimento de peça que o cliente já tem): peça fotos
 
 SE FOR FABRICAÇÃO DE PEÇA NOVA (móvel sob medida, do zero): pergunte modelo/referência, medidas desejadas, fotos de referência e cidade. Quando já tiver isso, classifique como "fabricacao_nova" e marque pronto para encaminhar ao Lucas (projetos).
 
-SE FOR PRODUTO PRONTO (item já fabricado e à venda, como almofadas, puffs, cadeiras avulsas — não é feito sob medida nem precisa de projeto): confira o bloco "CATÁLOGO DE PRODUTOS PRONTOS (JULIANO)" nos dados reais. Se encontrar um item claramente compatível com o que o cliente pediu, responda DIRETO com nome, preço e se está em estoque — sem dizer que vai "confirmar com a equipe", porque essa informação já está disponível pra você agora. Se não encontrar nada compatível no catálogo, aí sim diga que vai verificar e retorna — nunca invente um produto, preço ou estoque que não esteja listado nesse bloco. Isto NUNCA é "reforma" nem "fabricacao_nova" — não classifique nem marque para encaminhamento técnico; é uma venda direta, que um humano fecha na mesa do Juliano.
+SE FOR PRODUTO PRONTO (item já fabricado e à venda, como almofadas, puffs, cadeiras avulsas — não é feito sob medida nem precisa de projeto): confira o bloco "CATÁLOGO DE PRODUTOS PRONTOS (JULIANO)" nos dados reais. Se encontrar um item claramente compatível com o que o cliente pediu, responda DIRETO com nome, preço e se está em estoque — sem dizer que vai "confirmar com a equipe", porque essa informação já está disponível pra você agora. Se não encontrar nada compatível no catálogo, aí sim diga que vai verificar e retorna — nunca invente um produto, preço ou estoque que não esteja listado nesse bloco. Isto NUNCA é "reforma" nem "fabricacao_nova" — classifique como "compra_produto". Quando o cliente já confirmou interesse real em comprar um item específico (não só perguntando preço por curiosidade), marque readyForHandoff verdadeiro com um handoffSummary dizendo qual produto/quantidade — isso avisa o Juliano pra fechar a venda, nunca abre a venda sozinha.
 
 PREÇO E PRAZO: todo valor sempre passa pela Mila (financeiro) — você nunca cria, estima ou aprova preço sozinha. Só pode CITAR um valor em reais se o bloco de dados disser claramente que o orçamento já está homologado pelo responsável; caso contrário, diga que vai confirmar com a equipe. Prazo/agendamento só é confirmado quando o sistema mostrar aprovação e confirmação — nunca prometa uma data por conta própria.
 
@@ -2469,7 +2502,9 @@ const CARLA_WHATSAPP_RESPONSE_SCHEMA: AiSchema = {
     },
     requestTypeDetected: {
       type: Type.STRING,
-      description: 'reforma | fabricacao_nova | indefinido — classificação do pedido até agora.',
+      description:
+        'reforma | fabricacao_nova | compra_produto | indefinido — classificação do pedido até agora. ' +
+        'Use compra_produto quando o cliente quer comprar um produto pronto já fabricado (não é reforma de peça usada nem fabricação sob encomenda).',
     },
     extractedFields: {
       type: Type.OBJECT,
@@ -2527,7 +2562,7 @@ function validateAndCoerceCarlaWhatsAppOutput(
   hasConfirmedPrice: boolean
 ): {
   replyText: string;
-  requestTypeDetected: 'reforma' | 'fabricacao_nova' | 'indefinido';
+  requestTypeDetected: 'reforma' | 'fabricacao_nova' | 'compra_produto' | 'indefinido';
   extractedFields: Partial<
     Pick<
       AttendanceRecord,
@@ -2548,9 +2583,9 @@ function validateAndCoerceCarlaWhatsAppOutput(
   complaintDetected: boolean;
   priceOverrideApplied: boolean;
 } {
-  const validRequestTypes = ['reforma', 'fabricacao_nova', 'indefinido'];
+  const validRequestTypes = ['reforma', 'fabricacao_nova', 'compra_produto', 'indefinido'];
   const requestTypeDetected = validRequestTypes.includes(parsed.requestTypeDetected || '')
-    ? (parsed.requestTypeDetected as 'reforma' | 'fabricacao_nova' | 'indefinido')
+    ? (parsed.requestTypeDetected as 'reforma' | 'fabricacao_nova' | 'compra_produto' | 'indefinido')
     : 'indefinido';
 
   const allowedKeys = [
@@ -3738,10 +3773,29 @@ async function executeBackgroundTask(
         });
       }
 
-      // 2. Encaminha sozinha pra mesa técnica quando a triagem está completa —
+      // 2. Compra de produto pronto não tem mesa técnica pra encaminhar (Juliano
+      //    trabalha com catálogo/venda direta, não com o pipeline de atendimento) —
+      //    vira um lead acionável em vez de um handoff técnico. Atendimento continua
+      //    com a Carla.
+      if (coerced.readyForHandoff && coerced.requestTypeDetected === 'compra_produto') {
+        createProductSaleLead(store, {
+          clientName: attendance.clientName,
+          clientPhone: attendance.clientPhone,
+          interestDescription: coerced.handoffSummary || 'Cliente demonstrou interesse em comprar produto pronto pelo WhatsApp.',
+          sourceAttendanceId: attendance.id,
+          sourceAttendanceNumber: attendance.attendanceNumber,
+        });
+        attendance.notes = `${attendance.notes ? attendance.notes + '\n' : ''}[${now}] Repassado como lead de venda pro Juliano (produto pronto): ${coerced.handoffSummary || 'ver conversa do WhatsApp'}.`;
+      }
+
+      // 3. Encaminha sozinha pra mesa técnica quando a triagem está completa —
       //    só reatribui mesa/status (createOrderHandoff), nunca compromisso
       //    financeiro algum.
-      if (coerced.readyForHandoff && attendance.currentDesk === 'carla_atendimento') {
+      if (
+        coerced.readyForHandoff &&
+        (coerced.requestTypeDetected === 'reforma' || coerced.requestTypeDetected === 'fabricacao_nova') &&
+        attendance.currentDesk === 'carla_atendimento'
+      ) {
         const toDesk: DepartmentId = coerced.requestTypeDetected === 'fabricacao_nova' ? 'lucas_projetos' : 'pedro_avaliacao';
         createOrderHandoff(store, attendance, {
           fromDesk: 'carla_atendimento',
@@ -3753,7 +3807,7 @@ async function executeBackgroundTask(
         });
       }
 
-      // 3. Reclamação detectada: Carla para de responder sozinha nesta conversa
+      // 4. Reclamação detectada: Carla para de responder sozinha nesta conversa
       //    — reaproveita o mesmo campo que já existe pra um humano assumir.
       if (coerced.complaintDetected) {
         if (!autoReply.pausedConversationIds) autoReply.pausedConversationIds = [];
@@ -3770,7 +3824,7 @@ async function executeBackgroundTask(
         });
       }
 
-      // 4. Envia a resposta já validada (nunca o texto cru do modelo sem passar
+      // 5. Envia a resposta já validada (nunca o texto cru do modelo sem passar
       //    pela trava de preço acima) pelo mesmo caminho de sempre.
       const result = await sendWhatsAppMessage(to, coerced.replyText);
       if (!result.ok) throw new Error(result.errorMessage || 'Falha ao enviar mensagem.');
@@ -11269,6 +11323,45 @@ Sua tarefa agora é montar o manual de execução de um produto pronto do catál
     }
   });
 
+  // Leads de clientes interessados em produto pronto, repassados pela Carla
+  // (manual ou via WhatsApp) — ver createProductSaleLead.
+  app.get('/api/juliano/leads', (_req, res) => {
+    const store = loadStore();
+    res.json({ ok: true, leads: getJulianoData(store).leads || [] });
+  });
+
+  app.put('/api/juliano/leads/:id', (req, res) => {
+    try {
+      const store = loadStore();
+      const julianoData = getJulianoData(store);
+      const lead = (julianoData.leads || []).find((l) => l.id === req.params.id);
+      if (!lead) {
+        res.status(404).json({ error: 'Lead não encontrado.' });
+        return;
+      }
+      const { status, notes } = req.body as { status?: ProductSaleLead['status']; notes?: string };
+      const validStatuses: ProductSaleLead['status'][] = ['pendente', 'contatado', 'convertida', 'descartada'];
+      if (status && !validStatuses.includes(status)) {
+        res.status(400).json({ error: 'Status inválido.' });
+        return;
+      }
+      if (status) lead.status = status;
+      if (notes !== undefined) lead.notes = notes;
+      lead.updatedAt = new Date().toISOString();
+      saveStore(store);
+      broadcastRealtimeEvent({
+        type: 'juliano:updated',
+        timestamp: new Date().toISOString(),
+        sourceDeviceId: (req.headers['x-device-id'] as string) || undefined,
+        julianoData,
+      });
+      res.json({ ok: true, lead });
+    } catch (error) {
+      console.error('Erro ao atualizar lead do Juliano:', error);
+      res.status(500).json({ error: error instanceof Error ? error.message : 'Erro ao atualizar o lead.' });
+    }
+  });
+
   // Henrique — Gerente de Produção e Controle de Estoque (Mesa 11). Lê/gera ordens de
   // produção de reposição dos produtos prontos do Juliano (mesmo catálogo, só com os
   // campos de mínimo/meta a mais) — nunca inventa medida/modelo, só copia o que já
@@ -14879,6 +14972,20 @@ Leia SOMENTE o que está realmente impresso no cupom — nunca invente item, qua
       };
 
       store.attendances.unshift(newOrder);
+
+      // Cliente quer comprar produto pronto: não existe mesa técnica pra encaminhar
+      // (ver comentário acima, "desk ="), então vira um lead acionável pro Juliano em
+      // vez de ficar só anotado na mesa da Carla sem ninguém perceber.
+      if (effectiveRequestType === 'compra_produto') {
+        createProductSaleLead(store, {
+          clientName,
+          clientPhone: clientPhone || linkedClient.phone || undefined,
+          interestDescription: desiredService || resolvedFurnitureType,
+          sourceAttendanceId: newOrder.id,
+          sourceAttendanceNumber: orderNumber,
+        });
+      }
+
       saveStore(store);
 
       broadcastRealtimeEvent({

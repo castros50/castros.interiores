@@ -1888,6 +1888,23 @@ export interface ProductSaleItem {
   unitPriceCents: number;
 }
 
+// Repasse da Carla pro Juliano quando o cliente quer comprar um produto pronto —
+// a Carla não tem como abrir uma venda de verdade (não sabe preço/forma de
+// pagamento), então isso é só um aviso acionável pro Juliano continuar.
+export type ProductSaleLeadStatus = 'pendente' | 'contatado' | 'convertida' | 'descartada';
+export interface ProductSaleLead {
+  id: string;
+  clientName: string;
+  clientPhone?: string;
+  interestDescription: string;
+  sourceAttendanceId?: string;
+  sourceAttendanceNumber?: string;
+  status: ProductSaleLeadStatus;
+  createdAt: string;
+  updatedAt?: string;
+  notes?: string;
+}
+
 export interface ProductSale {
   id: string;
   saleNumber: string; // VP-2026-XXXX
@@ -1908,6 +1925,7 @@ export interface ProductSale {
 export interface JulianoDepartmentData {
   products: ReadyMadeProduct[];
   sales: ProductSale[];
+  leads?: ProductSaleLead[];
 }
 
 export type ProductionOrderStatus = 'Pendente' | 'Em Fabricação' | 'Concluída' | 'Cancelada';
