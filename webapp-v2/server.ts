@@ -5015,6 +5015,31 @@ async function generateExplodedViewImage(params: {
 // Recover/Replace). Não consulta IA nem inventa quantidade ou preço: tudo que não vem de um dado já
 // existente no atendimento fica "Pendente de medição" / "A cotar". Os IDs são determinísticos
 // (derivados da origem) para permitir atualizar a lista sem perder edições manuais do responsável.
+// Os 10 componentes obrigatórios da avaliação de reaproveitamento (ver prompt do Pedro) e palavras-chave
+// (sem acento) que identificam cada um dentro do texto livre das propostas (materialsToKeep/Recover/Replace).
+// Usado só para EVITAR duplicar no PDF/lista a mesma decisão de componente que a IA às vezes descreve
+// duas vezes (uma na classificação estruturada, outra no texto livre da proposta) — nunca para inventar
+// ou alterar o status já calculado a partir da classificação real.
+const REUSE_COMPONENT_MATCH_KEYWORDS: Record<string, string[]> = {
+  Madeira: ['madeira', 'estrutura'],
+  Pés: ['pes', 'tubo cromado', 'tubos cromados'],
+  Ferragens: ['ferragem', 'ferragens', 'parafuso', 'cantoneira'],
+  Mecanismos: ['mecanismo', 'retratil', 'reclinavel'],
+  Molas: ['mola', 'molas'],
+  Percintas: ['percinta', 'percintas'],
+  Espumas: ['espuma', 'espumas'],
+  Enchimentos: ['enchimento', 'enchimentos', 'almofada'],
+  Revestimento: ['revestimento', 'courvin', 'courvim', 'courino'],
+  'Zíperes e acabamentos': ['ziper', 'zíper', 'acabamento'],
+};
+
+function normalizeForComponentMatch(text: string): string {
+  return text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '');
+}
+
 function deriveMaterialsListItems(
   attendance: AttendanceRecord,
   proposal: ReformProposal,
@@ -5084,6 +5109,29 @@ function deriveMaterialsListItems(
 
   for (const group of freeTextGroups) {
     group.list.forEach((text, idx) => {
+      // Se esse texto livre da proposta só está redescrevendo um componente que a inspeção de
+      // reaproveitamento já lançou como linha própria (ex.: "Revestimento externo completo" repetindo
+      // o componente "Revestimento"), não cria uma segunda linha pro mesmo item — só acrescenta o
+      // detalhe da proposta na linha já existente. Evita a lista sair com a mesma peça/decisão duas vezes.
+      const normText = normalizeForComponentMatch(text);
+      const matchedReuseRows = items.filter(
+        (existing) =>
+          existing.sourceReuseItemId &&
+          REUSE_COMPONENT_MATCH_KEYWORDS[existing.reuseComponentType || '']?.some((kw) =>
+            normText.includes(kw)
+          )
+      );
+      if (matchedReuseRows.length > 0) {
+        const extraNote = `Proposta ${tier} (${group.label}): ${text}`;
+        for (const matched of matchedReuseRows) {
+          matched.justification = matched.justification
+            ? `${matched.justification} ${extraNote}`
+            : extraNote;
+          matched.updatedAt = now;
+        }
+        return;
+      }
+
       const isKeep = group.status === 'Reaproveitado';
       items.push({
         id: `matitem-${tier}-${group.key}-${idx}`,
@@ -8534,6 +8582,9 @@ TAREFA (SEGUNDA AVALIAÇÃO — REAPROVEITAMENTO, PROPOSTAS E PARECER PRELIMINAR
       parts.push({ text: promptText });
 
       const customReuseRules = [
+        store.settings.defectAgentCustomInstructions?.trim()
+          ? `METODOLOGIA DE DIAGNÓSTICO POR ÁREA:\n${store.settings.defectAgentCustomInstructions.trim()}`
+          : '',
         store.settings.reuseAgentCustomInstructions?.trim()
           ? `DIRETRIZES DO AGENTE DE REAPROVEITAMENTO:\n${store.settings.reuseAgentCustomInstructions.trim()}`
           : '',
