@@ -267,6 +267,25 @@ export const SupervisorDesk: React.FC<SupervisorDeskProps> = ({
     }
   };
 
+  // Retoma o atendimento automático de UM atendimento específico que foi pausado
+  // automaticamente (reclamação detectada, mesmo que falso positivo) — sem isso,
+  // a conversa fica travada pra sempre sem nenhuma tela pra desfazer.
+  const [resumingConversationId, setResumingConversationId] = useState<string | null>(null);
+  const handleResumeConversation = async (attendanceId: string) => {
+    setResumingConversationId(attendanceId);
+    try {
+      const res = await fetch(`/api/settings/carla-auto-reply/resume/${attendanceId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ resumedBy: 'Helena (Mesa Supervisora)' }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) setAutomationSettings(data.settings);
+    } finally {
+      setResumingConversationId(null);
+    }
+  };
+
   // Última atividade real por mesa (última mensagem registrada no chat da mesa).
   const lastActivityByDesk = useMemo(() => {
     const result: Partial<Record<DepartmentId, AgentChatMessage>> = {};
@@ -973,6 +992,45 @@ export const SupervisorDesk: React.FC<SupervisorDeskProps> = ({
                   )}
                 </button>
               </div>
+
+              {(automationSettings.carlaAutoReply?.pausedConversationIds?.length || 0) > 0 && (
+                <div className="p-4 rounded-xl border border-amber-300 bg-amber-50 space-y-2">
+                  <p className="text-xs font-bold text-amber-900">
+                    Conversas pausadas para atendimento humano (
+                    {automationSettings.carlaAutoReply!.pausedConversationIds!.length})
+                  </p>
+                  <p className="text-[11px] text-amber-800">
+                    A Carla para de responder automaticamente nestas conversas quando detecta uma possível
+                    reclamação — mesmo que seja falso positivo. Enquanto não retomar aqui, nenhuma resposta
+                    automática sai pra esse cliente, mesmo que a resposta automática geral esteja ligada.
+                  </p>
+                  <div className="space-y-1.5">
+                    {automationSettings.carlaAutoReply!.pausedConversationIds!.map((attendanceId) => {
+                      const order = attendances.find((a) => a.id === attendanceId);
+                      return (
+                        <div
+                          key={attendanceId}
+                          className="flex items-center justify-between gap-2 p-2 rounded-lg bg-white border border-amber-200"
+                        >
+                          <span className="text-[11px] text-[#44403C]">
+                            {order
+                              ? `${order.attendanceNumber} — ${order.clientName}`
+                              : `Atendimento ${attendanceId} (não encontrado na lista atual)`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleResumeConversation(attendanceId)}
+                            disabled={resumingConversationId === attendanceId}
+                            className="px-2.5 py-1 rounded-lg bg-[#9A7138] hover:bg-[#845E2B] disabled:opacity-50 text-white text-[11px] font-semibold shrink-0"
+                          >
+                            {resumingConversationId === attendanceId ? 'Retomando...' : 'Retomar Automático'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Status real das integrações oficiais por canal */}

@@ -33,7 +33,7 @@ import {
   WorkshopSettings,
 } from '../types';
 import { OFFICE_DESKS } from '../utils/officeDefaults';
-import { formatCurrencyBRL } from '../utils/calculations';
+import { formatCurrencyBRL, findBestCatalogMatch } from '../utils/calculations';
 import { LucasManufacturingDesk } from './LucasManufacturingDesk';
 import { generateFabricationShoppingListPdf } from '../utils/pdfGenerator';
 import { MilaFinancialDesk } from './MilaFinancialDesk';
@@ -1234,30 +1234,63 @@ export const OfficeDesksHub: React.FC<OfficeDesksHubProps> = ({
                             </p>
                           ) : (
                             <div className="space-y-1.5 pt-1">
-                              {pr.items.map((item) => (
-                                <div key={item.component} className="flex items-center gap-2">
-                                  <label className="flex-1 text-[11px] text-[#44403C]">
-                                    {item.component} — {item.materialName} ({item.unit})
-                                  </label>
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    step="0.01"
-                                    placeholder="R$"
-                                    value={purchaseQuoteDrafts[pr.id]?.[item.component] ?? ''}
-                                    onChange={(e) =>
-                                      setPurchaseQuoteDrafts((prev) => ({
-                                        ...prev,
-                                        [pr.id]: {
-                                          ...(prev[pr.id] || {}),
-                                          [item.component]: e.target.value,
-                                        },
-                                      }))
-                                    }
-                                    className="w-20 text-right rounded border border-[#D6CFC5] px-2 py-1 text-[11px]"
-                                  />
-                                </div>
-                              ))}
+                              {pr.items.map((item) => {
+                                // Sugestão (nunca aplicação automática) a partir do catálogo real de
+                                // matérias-primas do app — sem isso, a tela só tinha um campo numérico
+                                // em branco, sem nenhuma referência, o que empurrava quem está cotando
+                                // a procurar preço/fornecedor fora do app (ex.: na internet).
+                                const catalogMatch = findBestCatalogMatch(item.materialName, materialsCatalog);
+                                const suggestedTotalCents =
+                                  catalogMatch && item.purchaseQuantity
+                                    ? Math.round(catalogMatch.unitCostCents * item.purchaseQuantity)
+                                    : catalogMatch?.unitCostCents;
+                                return (
+                                  <div key={item.component} className="space-y-0.5">
+                                    <div className="flex items-center gap-2">
+                                      <label className="flex-1 text-[11px] text-[#44403C]">
+                                        {item.component} — {item.materialName} ({item.unit}
+                                        {item.purchaseQuantity ? `, qtd. ${item.purchaseQuantity}` : ''})
+                                      </label>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        step="0.01"
+                                        placeholder="R$"
+                                        value={
+                                          purchaseQuoteDrafts[pr.id]?.[item.component] ??
+                                          (suggestedTotalCents !== undefined
+                                            ? (suggestedTotalCents / 100).toFixed(2)
+                                            : '')
+                                        }
+                                        onChange={(e) =>
+                                          setPurchaseQuoteDrafts((prev) => ({
+                                            ...prev,
+                                            [pr.id]: {
+                                              ...(prev[pr.id] || {}),
+                                              [item.component]: e.target.value,
+                                            },
+                                          }))
+                                        }
+                                        className="w-20 text-right rounded border border-[#D6CFC5] px-2 py-1 text-[11px]"
+                                      />
+                                    </div>
+                                    {catalogMatch ? (
+                                      <p className="text-[10px] text-[#6B6257] pl-0.5">
+                                        Catálogo: {catalogMatch.name} — {formatCurrencyBRL(catalogMatch.unitCostCents)}/
+                                        {catalogMatch.unit} — Fornecedor: {catalogMatch.supplier}
+                                        {suggestedTotalCents !== undefined
+                                          ? ` (sugestão pré-preenchida, confirme antes de enviar)`
+                                          : ''}
+                                      </p>
+                                    ) : (
+                                      <p className="text-[10px] text-amber-700 pl-0.5">
+                                        Não encontrado no catálogo — confirme com o fornecedor e cadastre o item no
+                                        catálogo de materiais antes de enviar esta cotação.
+                                      </p>
+                                    )}
+                                  </div>
+                                );
+                              })}
                               <button
                                 type="button"
                                 disabled={isSubmittingQuoteId === pr.id}

@@ -151,6 +151,7 @@ const REUSE_CLASSIFICATIONS: ReuseClassification[] = [
   'Recuperável com reparo, sujeito à inspeção',
   'Substituição indicada',
   'Decisão pendente',
+  'Não se aplica a este modelo',
 ];
 
 const OPINION_CONCLUSIONS: OpinionConclusion[] = [
@@ -2213,12 +2214,13 @@ export const AttendanceWorkspace: React.FC<AttendanceWorkspaceProps> = ({
                   <th className="py-3 px-3 font-semibold">Recuperação necessária</th>
                   <th className="py-3 px-3 font-semibold">Critério de aprovação</th>
                   <th className="py-3 px-3 font-semibold">Efeito esperado no custo</th>
+                  <th className="py-3 px-3 font-semibold">Especificação recomendada (espuma/tecido)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EFECE6]">
                 {attendance.reuseItems.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-8 px-4 text-center text-[#6B6257]">
+                    <td colSpan={7} className="py-8 px-4 text-center text-[#6B6257]">
                       Clique em <strong>Gerar Avaliação de Reaproveitamento com IA</strong> ou em <strong>Preencher Tabela Manualmente</strong> para avaliar os 10 componentes.
                     </td>
                   </tr>
@@ -2286,6 +2288,23 @@ export const AttendanceWorkspace: React.FC<AttendanceWorkspaceProps> = ({
                           onChange={(e) =>
                             handleReuseItemChange(item.id, {
                               expectedCostEffect: e.target.value,
+                            })
+                          }
+                          className="w-full rounded border border-[#E5DEC9] bg-white px-2 py-1 text-xs"
+                        />
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <input
+                          type="text"
+                          value={item.recommendedSpecification || ''}
+                          placeholder={
+                            item.component === 'Espumas' || item.component === 'Revestimento'
+                              ? 'ex.: D33 Alta Resiliência / tecido preferido pelo cliente'
+                              : '—'
+                          }
+                          onChange={(e) =>
+                            handleReuseItemChange(item.id, {
+                              recommendedSpecification: e.target.value,
                             })
                           }
                           className="w-full rounded border border-[#E5DEC9] bg-white px-2 py-1 text-xs"

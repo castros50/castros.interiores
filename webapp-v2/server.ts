@@ -5049,11 +5049,16 @@ function deriveMaterialsListItems(
   const items: ReformMaterialListItem[] = [];
 
   for (const reuseItem of attendance.reuseItems) {
+    // Componente que a configuração real do móvel já descartou (ex.: "Mecanismos" num
+    // sofá fixo) — nada a comprar/reparar aqui, então nem entra na lista de compras.
+    if (reuseItem.classification === 'Não se aplica a este modelo') continue;
+
     let componentStatus: ReformMaterialComponentStatus;
     let materialName: string;
     let purchaseQuantity: number | null = null;
     let consumptionQuantity: number | null = null;
     let quantityStatus: ReformMaterialListItem['quantityStatus'] = 'Pendente de medição';
+    const spec = reuseItem.recommendedSpecification?.trim();
 
     if (reuseItem.classification === 'Candidato a reaproveitamento, sujeito à inspeção') {
       if (attendance.internalInspectionCompleted) {
@@ -5067,10 +5072,12 @@ function deriveMaterialsListItems(
       materialName = `${reuseItem.component} — peça original (candidata a reaproveitamento)`;
     } else if (reuseItem.classification === 'Recuperável com reparo, sujeito à inspeção') {
       componentStatus = attendance.internalInspectionCompleted ? 'Reparado' : 'Pendente de inspeção';
-      materialName = `Material de reparo — ${reuseItem.component}`;
+      materialName = spec ? `Material de reparo — ${reuseItem.component} (${spec})` : `Material de reparo — ${reuseItem.component}`;
     } else if (reuseItem.classification === 'Substituição indicada') {
       componentStatus = 'Substituído';
-      materialName = `Material de substituição — ${reuseItem.component}`;
+      materialName = spec
+        ? `Material de substituição — ${reuseItem.component} (${spec})`
+        : `Material de substituição — ${reuseItem.component}`;
     } else {
       componentStatus = 'Pendente de inspeção';
       materialName = `${reuseItem.component} — decisão pendente`;
@@ -6029,6 +6036,31 @@ async function startServer() {
       ...store.settings,
       ...body,
     };
+    saveStore(store);
+    broadcastRealtimeEvent({
+      type: 'settings:updated',
+      timestamp: new Date().toISOString(),
+      settings: store.settings,
+    });
+    res.json({ ok: true, settings: store.settings });
+  });
+
+  // Retoma o atendimento automático da Carla pra UM atendimento específico que foi
+  // pausado automaticamente (reclamação detectada, mesmo que falso positivo) —
+  // sem esta rota, uma conversa pausada ficava assim pra sempre, sem nenhuma tela
+  // pra desfazer isso, forçando o responsável a continuar atendendo esse cliente
+  // manualmente fora do sistema.
+  app.post('/api/settings/carla-auto-reply/resume/:attendanceId', (req, res) => {
+    const store = loadStore();
+    const { attendanceId } = req.params;
+    const autoReply = store.settings.carlaAutoReply;
+    if (!autoReply?.pausedConversationIds?.includes(attendanceId)) {
+      res.status(400).json({ error: 'Este atendimento não está na lista de conversas pausadas.' });
+      return;
+    }
+    autoReply.pausedConversationIds = autoReply.pausedConversationIds.filter((id) => id !== attendanceId);
+    autoReply.updatedAt = new Date().toISOString();
+    autoReply.updatedBy = (req.body as { resumedBy?: string })?.resumedBy || (req.headers['x-station-name'] as string);
     saveStore(store);
     broadcastRealtimeEvent({
       type: 'settings:updated',
@@ -8547,6 +8579,14 @@ Para cada área:
         (f) => f.reviewStatus !== 'Descartado'
       );
 
+      // Catálogo real de espumas e tecidos — sem isso, a IA recomendava densidade de
+      // espuma ou tipo de tecido "no genérico", sem nenhum código/produto real pra
+      // apontar, e a lista de compras final ficava sem especificação concreta.
+      const foamAndFabricCatalogSummary = store.materials
+        .filter((m) => m.rawCategory === 'espumas' || m.rawCategory === 'tecidos_revestimentos')
+        .map((m) => `- ${m.name}${m.specification ? ` (${m.specification})` : ''} [categoria: ${m.rawCategory}]`)
+        .join('\n');
+
       const promptText = `
 ATENDIMENTO: ${attendance.attendanceNumber} — ${attendance.furnitureType}
 - Cliente: ${attendance.clientName}
@@ -8554,9 +8594,17 @@ ATENDIMENTO: ${attendance.attendanceNumber} — ${attendance.furnitureType}
 - Medidas aproximadas: ${attendance.approxMeasurements}
 - Serviço desejado: ${attendance.desiredService}
 - Preferência de tecido e conforto: ${attendance.fabricAndComfortPreference}
+- Configuração/modelo do móvel já identificada (fixo, retrátil, reclinável, etc. — ver origem): ${
+        attendance.furnitureModelIdentification
+          ? `${attendance.furnitureModelIdentification.configuration} (origem: ${attendance.furnitureModelIdentification.origin})`
+          : 'Ainda não identificada — trate mecanismo/retrátil como "Decisão pendente", nunca como presente por padrão.'
+      }
 - Revisão do responsável concluída: ${attendance.reviewCompleted ? 'Sim' : 'Ainda preliminar'}
 - Inspeção interna na oficina realizada: ${attendance.internalInspectionCompleted ? 'Sim' : 'Não'}
 - Dados da inspeção de espuma na oficina: ${JSON.stringify(attendance.foamInspection)}
+
+CATÁLOGO REAL DE ESPUMAS E TECIDOS DISPONÍVEIS (única fonte válida de densidade/produto — nunca invente um código que não esteja aqui; se nada aqui servir, diga "sem opção equivalente no catálogo atual"):
+${foamAndFabricCatalogSummary || '(nenhum item de espuma ou tecido cadastrado no catálogo ainda)'}
 
 DEFEITOS CONSIDERADOS APÓS REVISÃO:
 ${activeFindings
@@ -8574,9 +8622,11 @@ TAREFA (SEGUNDA AVALIAÇÃO — REAPROVEITAMENTO, PROPOSTAS E PARECER PRELIMINAR
      * "Recuperável com reparo, sujeito à inspeção"
      * "Substituição indicada"
      * "Decisão pendente"
-   - Para espumas cobertas, registre obrigatoriamente que a inspeção presencial na oficina é necessária (deformação permanente, retorno após compressão, esfarelamento, odor e umidade).
+     * "Não se aplica a este modelo" — use ESTRITAMENTE quando a configuração do móvel já identificada acima (nunca por suposição) deixar claro que o componente não existe nesta peça. Exemplo real: móvel identificado como "sofá fixo" (sem retrátil/reclinável) não tem mecanismo retrátil de verdade — "Mecanismos" deve ser "Não se aplica a este modelo", nunca "Substituição indicada" nem gerar peça de catraca/trilho pra comprar. Se a configuração ainda não foi identificada (ver acima), NUNCA use este valor por suposição — use "Decisão pendente".
+   - Para espumas cobertas, registre obrigatoriamente que a inspeção presencial na oficina é necessária (deformação permanente, retorno após compressão, esfarelamento, odor e umidade). Quando a classificação de "Espumas" for "Substituição indicada" ou "Recuperável com reparo", preencha "recommendedSpecification" com uma densidade/produto REAL do catálogo acima (nunca invente um código) — se a inspeção presencial ainda não ocorreu e não há certeza suficiente pra escolher qual densidade, escreva "densidade a definir na inspeção presencial" em vez de deixar vago ou citar múltiplas densidades como opção.
+   - Para "Revestimento": se o cliente já informou preferência de tecido (ver "Preferência de tecido e conforto" acima), "recommendedSpecification" deve ser EXATAMENTE esse tecido (ou o item mais equivalente do catálogo acima) — nunca ofereça dois ou três tecidos alternativos como se fossem todos pra comprar; uma única peça de reforma compra UM tecido. Se o cliente não tiver preferência definida, escreva "tecido a definir com o cliente" em "recommendedSpecification" em vez de sugerir opções.
    - NÃO apresente economia em Reais (R$) nem em percentuais (%). Descreva apenas o efeito técnico esperado no custo e onde o reaproveitamento pode gerar retrabalho.
-2. Prepare as 3 propostas de reforma (ESSENCIAL, RECOMENDADA, COMPLETA), marcando se cada proposta é justificável com os dados atuais.
+2. Prepare as 3 propostas de reforma (ESSENCIAL, RECOMENDADA, COMPLETA), marcando se cada proposta é justificável com os dados atuais. Nos arrays de materiais (materialsToKeep/materialsToRecover/materialsToReplace), cite cada componente/decisão UMA única vez (nunca repita o mesmo componente com nomes diferentes) e, pra Revestimento, cite apenas o tecido já definido em "recommendedSpecification" acima — nunca uma lista de alternativas.
 3. Elabore a sugestão de parecer técnico ("Reforma potencialmente vantajosa", "Reforma viável com ressalvas", "Reforma aparentemente pouco vantajosa" ou "Dados insuficientes para concluir"), sem aplicar percentual fixo universal.`;
 
       parts.push({ text: promptText });
@@ -8617,7 +8667,7 @@ TAREFA (SEGUNDA AVALIAÇÃO — REAPROVEITAMENTO, PROPOSTAS E PARECER PRELIMINAR
                   classification: {
                     type: Type.STRING,
                     description:
-                      'Valores aceitos: "Candidato a reaproveitamento, sujeito à inspeção", "Recuperável com reparo, sujeito à inspeção", "Substituição indicada", "Decisão pendente".',
+                      'Valores aceitos: "Candidato a reaproveitamento, sujeito à inspeção", "Recuperável com reparo, sujeito à inspeção", "Substituição indicada", "Decisão pendente", "Não se aplica a este modelo" (só quando a configuração real já identificada do móvel comprovar que o componente não existe nesta peça — nunca por suposição).',
                   },
                   requiredRecovery: { type: Type.STRING },
                   approvalCriteria: { type: Type.STRING },
@@ -8625,6 +8675,11 @@ TAREFA (SEGUNDA AVALIAÇÃO — REAPROVEITAMENTO, PROPOSTAS E PARECER PRELIMINAR
                     type: Type.STRING,
                     description:
                       'Efeito qualitativo esperado no custo (PROIBIDO citar R$ ou percentuais).',
+                  },
+                  recommendedSpecification: {
+                    type: Type.STRING,
+                    description:
+                      'Só para Espumas (densidade/produto real do catálogo informado, ou "densidade a definir na inspeção presencial") e Revestimento (o tecido já preferido pelo cliente, ou "tecido a definir com o cliente") — nunca invente um código fora do catálogo nem cite mais de uma opção. Deixe vazio para os demais componentes.',
                   },
                 },
                 required: [
@@ -8736,6 +8791,7 @@ TAREFA (SEGUNDA AVALIAÇÃO — REAPROVEITAMENTO, PROPOSTAS E PARECER PRELIMINAR
           requiredRecovery: string;
           approvalCriteria: string;
           expectedCostEffect: string;
+          recommendedSpecification?: string;
         }>;
         materialConsumptionAndReworkAnalysis: string;
         proposals: ReformProposal[];
@@ -8747,6 +8803,7 @@ TAREFA (SEGUNDA AVALIAÇÃO — REAPROVEITAMENTO, PROPOSTAS E PARECER PRELIMINAR
         'Recuperável com reparo, sujeito à inspeção',
         'Substituição indicada',
         'Decisão pendente',
+        'Não se aplica a este modelo',
       ];
 
       const reuseMap = new Map<string, ReuseEvaluationItem>();
@@ -8769,6 +8826,7 @@ TAREFA (SEGUNDA AVALIAÇÃO — REAPROVEITAMENTO, PROPOSTAS E PARECER PRELIMINAR
           expectedCostEffect:
             item.expectedCostEffect ||
             'A definir conforme resultado da inspeção técnica presencial.',
+          recommendedSpecification: item.recommendedSpecification?.trim() || undefined,
         });
       });
 

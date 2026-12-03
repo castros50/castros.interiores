@@ -113,7 +113,13 @@ export type ReuseClassification =
   | 'Candidato a reaproveitamento, sujeito à inspeção'
   | 'Recuperável com reparo, sujeito à inspeção'
   | 'Substituição indicada'
-  | 'Decisão pendente';
+  | 'Decisão pendente'
+  // Componente que, pela configuração real já identificada do móvel (ex.: sofá fixo,
+  // sem mecanismo retrátil/reclinável), não existe nesta peça — nunca aplicada por
+  // suposição, só quando a configuração já está registrada como observada/relatada.
+  // Sem este valor, a IA era forçada a classificar (e a lista de compras a comprar)
+  // peças de mecanismo/mola que a peça real nem tem.
+  | 'Não se aplica a este modelo';
 
 export type ReuseComponentType =
   | 'Madeira'
@@ -148,6 +154,11 @@ export interface ReuseEvaluationItem {
   requiredRecovery: string;
   approvalCriteria: string;
   expectedCostEffect: string;
+  // Especificação concreta do material recomendado (ex.: densidade real de espuma
+  // do catálogo "D33 Alta Resiliência", ou o tecido específico já preferido pelo
+  // cliente) — só preenchido quando a classificação indicar reparo/substituição.
+  // Opcional porque nem todo componente (ex.: Ferragens) precisa disso.
+  recommendedSpecification?: string;
 }
 
 export interface FoamWorkshopInspection {
