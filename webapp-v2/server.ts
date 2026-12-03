@@ -9707,6 +9707,34 @@ REGRAS ESTRITAS E INEGOCIÁVEIS DA JÚLIA:
       return;
     }
 
+    // Confere AQUI se o projeto vinculado já tem o mínimo pra montar o anúncio de verdade
+    // (foto + texto). Sem essa checagem, a proposta passava pela aprovação inteira e só
+    // falhava depois, no processamento em segundo plano — desperdiçando o ciclo de
+    // aprovação e deixando a proposta presa sem nenhuma pista clara do motivo.
+    const linkedProject = store.juliaData.projects.find((p) => p.id === projectId);
+    if (!linkedProject) {
+      res.status(400).json({
+        error: 'A campanha (projeto) informada não foi encontrada — selecione uma campanha existente da Júlia.',
+      });
+      return;
+    }
+    const scheduleItemForCheck = campaignScheduleItemId
+      ? store.juliaData.campaigns.find((c) => c.id === campaignScheduleItemId)
+      : undefined;
+    const hasCaption = Boolean(
+      linkedProject.copyText || linkedProject.adFeedText || scheduleItemForCheck?.captionPreview
+    );
+    const hasPhoto = Boolean(linkedProject.selectedPhotoIds?.[0] || scheduleItemForCheck?.photoId);
+    if (!hasPhoto || !hasCaption) {
+      const missing = [!hasPhoto ? 'foto selecionada' : null, !hasCaption ? 'texto do anúncio' : null]
+        .filter(Boolean)
+        .join(' e ');
+      res.status(400).json({
+        error: `Esta campanha ainda não tem ${missing} — complete essas etapas na Júlia antes de propor o orçamento pago, senão a proposta vai falhar depois da aprovação.`,
+      });
+      return;
+    }
+
     const now = new Date().toISOString();
     const proposal: PaidAdBudgetProposal = {
       id: `paidad-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -9808,6 +9836,54 @@ REGRAS ESTRITAS E INEGOCIÁVEIS DA JÚLIA:
       notes: notes || '',
     };
     proposal.status = 'rejeitado';
+
+    saveStore(store);
+    res.json({ ok: true, proposal });
+  });
+
+  // Reprocessa uma proposta que ficou travada em 'falhou' ou 'aguardando_integracao' —
+  // sem isso, qualquer falha (configuração ausente na época, erro já corrigido no
+  // código, permissão da Meta ainda pendente) deixava a proposta morta pra sempre,
+  // sem nenhum jeito de tentar de novo além de criar outra proposta do zero. Não
+  // exige nova aprovação: a verba já foi aprovada antes, isso só repete a tentativa
+  // de criação na Meta com os mesmos dados.
+  app.post('/api/julia/paid-ads/:id/retry', (req, res) => {
+    const store = loadStore();
+    const proposal = store.juliaData?.paidAdProposals?.find((p) => p.id === req.params.id);
+    if (!proposal) {
+      res.status(404).json({ error: 'Proposta de anúncio pago não encontrada.' });
+      return;
+    }
+    if (proposal.status !== 'falhou' && proposal.status !== 'aguardando_integracao') {
+      res.status(400).json({
+        error: `Esta proposta está em estado "${proposal.status}" — só é possível reprocessar propostas em "falhou" ou "aguardando_integracao".`,
+      });
+      return;
+    }
+
+    const { retriedBy } = req.body as { retriedBy?: string };
+    const retrier = retriedBy || (req.headers['x-station-name'] as string);
+    if (!retrier || !retrier.trim()) {
+      res.status(400).json({ error: 'É obrigatório identificar quem está pedindo o reprocessamento (retriedBy).' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    proposal.status = 'aprovado';
+    proposal.retryCount = (proposal.retryCount || 0) + 1;
+
+    const task = createBackgroundTask(store, {
+      type: 'iniciar_campanha_paga',
+      agentId: 'julia_marketing',
+      action: `Reprocessar anúncio pago (${proposal.objective}) — tentativa ${proposal.retryCount + 1}, pedido por ${retrier}`,
+      authorization: `Orçamento já aprovado anteriormente (${proposal.approval?.approvedBy || 'aprovação original'}); reprocessamento pedido por ${retrier} em ${now}.`,
+      scheduledFor: now,
+      relatedCampaignId: proposal.projectId,
+      idempotencyKey: `paidad-iniciar-${proposal.id}-retry-${Date.now()}`,
+      payload: { paidAdProposalId: proposal.id },
+      createdBy: retrier,
+    });
+    proposal.backgroundTaskId = task.id;
 
     saveStore(store);
     res.json({ ok: true, proposal });

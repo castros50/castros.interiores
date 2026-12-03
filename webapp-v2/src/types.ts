@@ -1763,6 +1763,10 @@ export interface PaidAdBudgetProposal {
   // da Graph API — nunca uma mensagem inventada). Mesmo padrão de
   // JuliaCampaignScheduleItem.integrationNote.
   integrationNote?: string;
+  // Quantas vezes já foi reprocessada depois da primeira falha (ver POST
+  // /api/julia/paid-ads/:id/retry) — só pra mostrar na interface, nunca usado pra
+  // limitar tentativas (isso é controlado pelo maxAttempts da BackgroundTask).
+  retryCount?: number;
   createdAt: string;
 }
 

@@ -143,7 +143,7 @@ export const SupervisorDesk: React.FC<SupervisorDeskProps> = ({
 
   // --- Anúncios pagos aguardando aprovação de orçamento (ver /api/julia/paid-ads/*) ---
   const [paidAdProposals, setPaidAdProposals] = useState<PaidAdBudgetProposal[]>([]);
-  const [paidAdActionTarget, setPaidAdActionTarget] = useState<{ id: string; action: 'approve' | 'reject' } | null>(
+  const [paidAdActionTarget, setPaidAdActionTarget] = useState<{ id: string; action: 'approve' | 'reject' | 'retry' } | null>(
     null
   );
   const [paidAdActorName, setPaidAdActorName] = useState('');
@@ -206,11 +206,13 @@ export const SupervisorDesk: React.FC<SupervisorDeskProps> = ({
     if (!paidAdActorName.trim()) return;
     setIsSubmittingPaidAdAction(true);
     try {
-      const endpoint =
+      const endpoint = `/api/julia/paid-ads/${paidAdActionTarget.id}/${paidAdActionTarget.action}`;
+      const bodyKey =
         paidAdActionTarget.action === 'approve'
-          ? `/api/julia/paid-ads/${paidAdActionTarget.id}/approve`
-          : `/api/julia/paid-ads/${paidAdActionTarget.id}/reject`;
-      const bodyKey = paidAdActionTarget.action === 'approve' ? 'approvedBy' : 'rejectedBy';
+          ? 'approvedBy'
+          : paidAdActionTarget.action === 'retry'
+          ? 'retriedBy'
+          : 'rejectedBy';
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1136,6 +1138,15 @@ export const SupervisorDesk: React.FC<SupervisorDeskProps> = ({
                               </button>
                             </>
                           )}
+                          {(p.status === 'falhou' || p.status === 'aguardando_integracao') && (
+                            <button
+                              type="button"
+                              onClick={() => setPaidAdActionTarget({ id: p.id, action: 'retry' })}
+                              className="px-2.5 py-1 rounded-lg bg-[#9A7138] hover:bg-[#845E2B] text-white text-[11px] font-semibold"
+                            >
+                              Tentar Novamente{p.retryCount ? ` (${p.retryCount}ª vez)` : ''}
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -1144,6 +1155,8 @@ export const SupervisorDesk: React.FC<SupervisorDeskProps> = ({
                           <p className="text-[11px] font-semibold text-[#181512]">
                             {paidAdActionTarget.action === 'approve'
                               ? 'Confirmar aprovação do orçamento'
+                              : paidAdActionTarget.action === 'retry'
+                              ? 'Confirmar reprocessamento desta proposta na Meta'
                               : 'Confirmar rejeição da proposta'}
                           </p>
                           <input
@@ -1153,13 +1166,15 @@ export const SupervisorDesk: React.FC<SupervisorDeskProps> = ({
                             placeholder="Seu nome (obrigatório)"
                             className="w-full p-2 rounded-lg border border-[#D6CFC5] text-xs"
                           />
-                          <textarea
-                            value={paidAdActionNotes}
-                            onChange={(e) => setPaidAdActionNotes(e.target.value)}
-                            placeholder="Observações (opcional)"
-                            rows={2}
-                            className="w-full p-2 rounded-lg border border-[#D6CFC5] text-xs"
-                          />
+                          {paidAdActionTarget.action !== 'retry' && (
+                            <textarea
+                              value={paidAdActionNotes}
+                              onChange={(e) => setPaidAdActionNotes(e.target.value)}
+                              placeholder="Observações (opcional)"
+                              rows={2}
+                              className="w-full p-2 rounded-lg border border-[#D6CFC5] text-xs"
+                            />
+                          )}
                           <div className="flex gap-2">
                             <button
                               type="button"
