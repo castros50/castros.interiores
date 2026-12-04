@@ -6,3 +6,17 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Estado da aplicação em tempo de execução — NUNCA versionar. Um redeploy do
+# Cloud Run (`gcloud run deploy --source .`) grava o que estiver commitado
+# aqui no disco do contêiner novo; como o disco é ephemeral, isso faz
+# restoreStoreFromFirestoreIfNeeded() (que só restaura "se o disco local
+# estiver vazio") nunca rodar de verdade — o disco nunca fica vazio, só
+# desatualizado com o que foi commitado por último. Cada instância nova
+# reconciliava fotos/dados reais (Firestore/volume compartilhado) contra essa
+# base antiga e duplicava entradas a cada redeploy/autoscaling (causa raiz de
+# fotos duplicadas na biblioteca da Júlia, corrigida nesta sessão). Sem isso
+# versionado, um contêiner novo começa com disco genuinamente vazio e o
+# restore do Firestore volta a funcionar como o código já pressupõe.
+data/store.json
+data/julia_store.json

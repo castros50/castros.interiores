@@ -2339,6 +2339,82 @@ function reconcileJuliaPhotosFromDisk(juliaData: JuliaDepartmentData): boolean {
   return changed;
 }
 
+// Causa raiz encontrada nesta auditoria: data/store.json e data/julia_store.json
+// estavam versionados no git (commitados pela última vez em 05/11), então todo
+// `gcloud run deploy --source .` grava essa cópia ANTIGA no disco do contêiner
+// novo. Isso faz `restoreStoreFromFirestoreIfNeeded()` (que só restaura "se o
+// disco local estiver vazio") nunca rodar de verdade — o disco NUNCA está
+// vazio, só desatualizado. Toda instância nova (redeploy ou autoscaling)
+// reconcilia fotos reais (gravadas num volume/pasta compartilhada) contra essa
+// base antiga de poucas fotos, e reconcileJuliaPhotosFromDisk() cria uma
+// entrada NOVA pra cada arquivo que a base antiga desconhece — daí a mesma
+// foto aparecer várias vezes ("#16" repetido 3x), sempre que uma nova
+// instância sobe. A correção definitiva é não versionar mais esses arquivos
+// (ver .gitignore) para o restore do Firestore voltar a funcionar; esta
+// função aqui é a correção para o dano JÁ CAUSADO em produção: une entradas
+// que apontam para o mesmo arquivo físico (imageUrl), mantém a mais antiga
+// (preserva a numeração/uso já feito em campanhas) e atualiza toda referência
+// a um id removido para o id mantido, em vez de deixar a referência quebrada.
+function dedupeJuliaPhotosByImageUrl(store: PersistentStore): boolean {
+  const juliaData = store.juliaData;
+  if (!juliaData || juliaData.photos.length === 0) return false;
+
+  const canonicalByImageUrl = new Map<string, JuliaMarketingPhoto>();
+  const idRemap = new Map<string, string>();
+  const orderedSurvivors: JuliaMarketingPhoto[] = [];
+
+  const sortedByAge = [...juliaData.photos].sort((a, b) =>
+    (a.createdAt || '').localeCompare(b.createdAt || '')
+  );
+  for (const photo of sortedByAge) {
+    const existing = canonicalByImageUrl.get(photo.imageUrl);
+    if (existing) {
+      idRemap.set(photo.id, existing.id);
+    } else {
+      canonicalByImageUrl.set(photo.imageUrl, photo);
+    }
+  }
+  if (idRemap.size === 0) return false;
+
+  const keptIdSet = new Set(Array.from(canonicalByImageUrl.values()).map((p) => p.id));
+  for (const photo of juliaData.photos) {
+    if (keptIdSet.has(photo.id)) orderedSurvivors.push(photo);
+  }
+  juliaData.photos = orderedSurvivors;
+
+  const remapOne = (id: string | undefined): string | undefined =>
+    id && idRemap.has(id) ? idRemap.get(id) : id;
+  const remapMany = (ids: string[] | undefined): string[] | undefined =>
+    ids ? Array.from(new Set(ids.map((id) => remapOne(id) as string))) : ids;
+
+  for (const project of juliaData.projects || []) {
+    project.selectedPhotoIds = remapMany(project.selectedPhotoIds) || [];
+    if (project.posterConfig) project.posterConfig.photoId = remapOne(project.posterConfig.photoId);
+    project.carouselSlides = (project.carouselSlides || []).map((slide) => ({
+      ...slide,
+      photoId: remapOne(slide.photoId),
+    }));
+    project.catalogEntries = (project.catalogEntries || []).map((entry) => ({
+      ...entry,
+      photoId: remapOne(entry.photoId),
+      photoIds: remapMany(entry.photoIds),
+    }));
+  }
+  for (const campaign of juliaData.campaigns || []) {
+    campaign.photoId = remapOne(campaign.photoId);
+  }
+  // ReadyMadeProduct.juliaPhotoId vive em julianoData, fora de juliaData —
+  // mesmo risco de referência quebrada, mesma correção.
+  for (const product of store.julianoData?.products || []) {
+    if (product.juliaPhotoId) product.juliaPhotoId = remapOne(product.juliaPhotoId);
+  }
+
+  console.log(
+    `[Júlia Fotos] Removidas ${idRemap.size} entrada(s) duplicada(s) apontando pro mesmo arquivo (mesma imageUrl); referências em projetos/campanhas/catálogo/produtos atualizadas pro id mantido.`
+  );
+  return true;
+}
+
 // Guarda, por objeto `store` devolvido por loadStore(), uma cópia serializada
 // de como ele estava no momento da leitura — saveStore() compara contra isto
 // para saber EXATAMENTE quais chaves de topo a chamada em questão mudou, e
@@ -2485,6 +2561,12 @@ function loadStore(): PersistentStore {
         } else {
           const reconciled = reconcileJuliaPhotosFromDisk(parsed.juliaData);
           if (reconciled) storeModified = true;
+        }
+        // Limpa duplicatas já existentes (ver causa raiz no comentário da função)
+        // — roda sempre, não só quando reconcileJuliaPhotosFromDisk mexeu em algo,
+        // porque o dano já estava feito antes desta correção existir.
+        if (dedupeJuliaPhotosByImageUrl(parsed)) {
+          storeModified = true;
         }
 
         // Reconciliar Escritório de Agentes Compartilhado
