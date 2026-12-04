@@ -27,6 +27,7 @@ import { formatCurrencyBRL, findBestCatalogMatch } from '../utils/calculations';
 import { AgentPortrait } from './AgentPortrait';
 import { generateClientReportPdf, generateInternalReportPdf } from '../utils/pdfGenerator';
 import { OrderNegotiationPanel } from './OrderNegotiationPanel';
+import { AttendanceClosurePanel } from './AttendanceClosurePanel';
 
 interface MilaFinancialDeskProps {
   order: AttendanceRecord;
@@ -339,6 +340,18 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
             para não duplicar despesas. Retiradas do proprietário são segregadas de custos operacionais.
           </div>
         </div>
+      </div>
+
+      {/* Situação do atendimento (ver Finalização) — encerrar aqui nunca apaga
+          cobrança pendente nem marca a venda como quitada: vem do mesmo painel
+          usado no fluxo principal, só lê/grava `closure`, nunca `financialData`
+          nem `negotiation`. */}
+      <div className="p-4 border-b border-[#E5DEC9] bg-[#FAF8F5]">
+        <AttendanceClosurePanel
+          attendance={order}
+          defaultOperatorName="Mila (Administração Financeira)"
+          onUpdateOrder={onUpdateOrder}
+        />
       </div>
 
       {/* Tabs da Mesa Financeira */}

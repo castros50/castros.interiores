@@ -55,6 +55,13 @@ import { AttendanceWorkspace } from './components/AttendanceWorkspace';
 import { ManufacturingWorkspace } from './components/ManufacturingWorkspace';
 import { calculateBudgetSummary, formatCurrencyBRL, formatMissingText } from './utils/calculations';
 import {
+  DESK_LABELS,
+  ATTENDANCE_STAGE_LABELS,
+  NEGOTIATION_RESULT_LABELS,
+  deriveAttendanceStage,
+  getLiveNegotiationResult,
+} from './utils/attendanceLifecycle';
+import {
   generateInternalReportPdf,
   generateClientReportPdf,
   generateShoppingListPdf,
@@ -146,6 +153,14 @@ async function createCompressedThumbnail(fileOrDataUrl: File | string): Promise<
     img.src = fullDataUrl;
   });
 }
+
+const REQUEST_TYPE_LABELS: Record<string, string> = {
+  reforma: 'Reforma',
+  fabricacao_nova: 'Fabricação nova',
+  compra_produto: 'Compra de produto pronto',
+  acompanhamento: 'Acompanhamento',
+  reclamacao: 'Reclamação',
+};
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<MenuTab>('painel');
@@ -298,6 +313,12 @@ export default function App() {
   const [attendanceSearch, setAttendanceSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('TODOS');
   const [clientSearch, setClientSearch] = useState('');
+  // Aba de situação do atendimento (ver deriveAttendanceStage) — "Ativos" é a aba
+  // padrão: atendimentos encerrados saem da lista padrão, mas continuam
+  // disponíveis em "Encerrados"/"Todos", nunca excluídos.
+  const [attendanceStageTab, setAttendanceStageTab] = useState<'ativos' | 'aguardando_retorno' | 'encerrados' | 'todos'>(
+    'ativos'
+  );
 
   // Materials Catalog Form
   const [newMatName, setNewMatName] = useState('');
@@ -1564,16 +1585,39 @@ export default function App() {
 
   const filteredAttendances = attendances.filter((a) => {
     const matchesStatus = statusFilter === 'TODOS' || a.status === statusFilter;
+
+    const stage = deriveAttendanceStage(a);
+    const matchesStageTab =
+      attendanceStageTab === 'todos'
+        ? true
+        : attendanceStageTab === 'encerrados'
+        ? stage === 'encerrado'
+        : attendanceStageTab === 'aguardando_retorno'
+        ? stage === 'aguardando_cliente'
+        : stage !== 'encerrado' && stage !== 'aguardando_cliente'; // 'ativos'
+
     const q = attendanceSearch.toLowerCase().trim();
-    if (!q) return matchesStatus;
+    if (!q) return matchesStatus && matchesStageTab;
     return (
       matchesStatus &&
+      matchesStageTab &&
       (a.attendanceNumber?.toLowerCase().includes(q) ||
         a.clientName?.toLowerCase().includes(q) ||
         a.furnitureType?.toLowerCase().includes(q) ||
         a.clientPhone?.toLowerCase().includes(q))
     );
   });
+
+  const attendanceStageCounts = React.useMemo(() => {
+    const counts = { ativos: 0, aguardando_retorno: 0, encerrados: 0 };
+    for (const a of attendances) {
+      const stage = deriveAttendanceStage(a);
+      if (stage === 'encerrado') counts.encerrados += 1;
+      else if (stage === 'aguardando_cliente') counts.aguardando_retorno += 1;
+      else counts.ativos += 1;
+    }
+    return counts;
+  }, [attendances]);
 
   // Base de clientes: fonte principal é o cadastro geral (clients, vindo do servidor),
   // ligado aos atendimentos por clientId — assim o endereço completo cadastrado aparece
@@ -2302,6 +2346,30 @@ export default function App() {
                     </div>
                   </div>
 
+                  {/* Abas de situação do atendimento — encerrados saem da lista padrão
+                      ("Ativos"), mas nunca somem: continuam em "Encerrados"/"Todos". */}
+                  <div className="flex flex-wrap gap-2">
+                    {([
+                      ['ativos', `Ativos (${attendanceStageCounts.ativos})`],
+                      ['aguardando_retorno', `Aguardando retorno (${attendanceStageCounts.aguardando_retorno})`],
+                      ['encerrados', `Encerrados (${attendanceStageCounts.encerrados})`],
+                      ['todos', `Todos (${attendances.length})`],
+                    ] as const).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setAttendanceStageTab(key)}
+                        className={`px-3.5 py-2 rounded-lg text-xs font-semibold border transition-colors ${
+                          attendanceStageTab === key
+                            ? 'bg-[#9A7138] text-white border-[#9A7138]'
+                            : 'bg-white text-[#6B6257] border-[#D6CFC5] hover:bg-[#FAF8F5]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
                   {/* Search & Filter */}
                   <div className="flex flex-col sm:flex-row gap-3">
                     <div className="relative flex-1">
@@ -2344,7 +2412,11 @@ export default function App() {
                           <th className="py-3 px-3.5">Móvel</th>
                           <th className="py-3 px-3.5">Fotos</th>
                           <th className="py-3 px-3.5">Estado</th>
-                          <th className="py-3 px-3.5">Atualização</th>
+                          <th className="py-3 px-3.5">Responsável atual</th>
+                          <th className="py-3 px-3.5">Situação do atendimento</th>
+                          <th className="py-3 px-3.5">Resultado da negociação</th>
+                          <th className="py-3 px-3.5">Última movimentação</th>
+                          <th className="py-3 px-3.5">Encerramento</th>
                           <th className="py-3 px-3.5 text-right">Ações</th>
                         </tr>
                       </thead>
@@ -2367,6 +2439,11 @@ export default function App() {
                               >
                                 {att.orderType === 'Fabricação' ? 'Fabricação (Lucas)' : 'Reforma (Pedro)'}
                               </span>
+                              {att.requestType && (
+                                <div className="text-[10px] text-[#6B6257] mt-1 normal-case">
+                                  {REQUEST_TYPE_LABELS[att.requestType] || att.requestType}
+                                </div>
+                              )}
                             </td>
                             <td className="py-3 px-3.5">
                               <div className="font-semibold text-[#181512]">
@@ -2385,10 +2462,44 @@ export default function App() {
                             <td className="py-3 px-3.5 font-medium text-[#9A7138]">
                               {att.status}
                             </td>
+                            <td className="py-3 px-3.5 text-[#292524]">
+                              {att.currentDesk ? (DESK_LABELS[att.currentDesk] || att.currentDesk) : 'Não atribuído'}
+                            </td>
+                            <td className="py-3 px-3.5">
+                              {(() => {
+                                const stage = deriveAttendanceStage(att);
+                                const stageStyle =
+                                  stage === 'encerrado'
+                                    ? 'bg-stone-200 text-stone-800'
+                                    : stage === 'aguardando_cliente'
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : stage === 'aguardando_equipe'
+                                    ? 'bg-blue-100 text-blue-800'
+                                    : 'bg-emerald-100 text-emerald-800';
+                                return (
+                                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${stageStyle}`}>
+                                    {ATTENDANCE_STAGE_LABELS[stage]}
+                                  </span>
+                                );
+                              })()}
+                            </td>
+                            <td className="py-3 px-3.5 text-[#292524]">
+                              {NEGOTIATION_RESULT_LABELS[getLiveNegotiationResult(att)]}
+                            </td>
                             <td className="py-3 px-3.5 text-[#6B6257] tabular-nums">
                               {(() => {
                                 const d = new Date(att.updatedAt);
                                 return isNaN(d.getTime()) ? 'Data não informada' : d.toLocaleString('pt-BR');
+                              })()}
+                            </td>
+                            <td className="py-3 px-3.5 text-[#6B6257] tabular-nums">
+                              {(() => {
+                                if (!att.closure) return '—';
+                                if (att.closure.effectiveClosedAtUnknown || !att.closure.effectiveClosedAt) {
+                                  return 'Data desconhecida';
+                                }
+                                const d = new Date(att.closure.effectiveClosedAt);
+                                return isNaN(d.getTime()) ? 'Data desconhecida' : d.toLocaleDateString('pt-BR');
                               })()}
                             </td>
                             <td className="py-3 px-3.5 text-right">

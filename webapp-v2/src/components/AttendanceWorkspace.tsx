@@ -54,6 +54,7 @@ import {
 } from '../utils/calculations';
 import { CameraModal } from './CameraModal';
 import { ResilientImage, PhotoLightboxModal, ZoomIn } from './ResilientImage';
+import { AttendanceClosurePanel } from './AttendanceClosurePanel';
 
 interface AttendanceWorkspaceProps {
   attendance: AttendanceRecord;
@@ -851,6 +852,12 @@ export const AttendanceWorkspace: React.FC<AttendanceWorkspaceProps> = ({
           </div>
         </div>
       </div>
+
+      <AttendanceClosurePanel
+        attendance={attendance}
+        defaultOperatorName={attendance.reviewerName || undefined}
+        onUpdateOrder={(updated) => onUpdateDraft(updated)}
+      />
 
       {/* Banners for Staleness / Configuration / Errors */}
       {!geminiConfigured && (

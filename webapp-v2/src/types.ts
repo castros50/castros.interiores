@@ -435,6 +435,91 @@ export interface ItemizedBudget {
 export type PaymentMethod = 'pix' | 'dinheiro' | 'cartao' | 'outro';
 export type OrderPaymentStatus = 'combinada' | 'informada_aguardando_confirmacao' | 'confirmada';
 
+// ============================================================================
+// FINALIZAÇÃO DE ATENDIMENTOS — três situações controladas separadamente
+// (ver src/utils/attendanceLifecycle.ts para as funções que leem/derivam estes
+// valores; nenhuma delas duplica um campo que já existe: ATENDIMENTO e
+// RESULTADO DA NEGOCIAÇÃO são derivados em tempo de leitura a partir dos
+// campos de decisão/desk já existentes, exceto o próprio `closure`, que é a
+// única informação nova e realmente adicional — ninguém mais representa
+// "este atendimento foi encerrado por um humano, com este resultado").
+// ============================================================================
+
+// Situação do ATENDIMENTO em si (a conversa/relação com o cliente) — nunca
+// confundir com o resultado da negociação nem com a execução do pedido.
+export type AttendanceStage = 'em_andamento' | 'aguardando_cliente' | 'aguardando_equipe' | 'encerrado';
+
+// Resultado da NEGOCIAÇÃO. Antes do encerramento, é sempre derivado dos campos
+// de decisão já existentes (negotiation.clientDecision / financialData.clientDecision /
+// budget.clientDecision) — só os três primeiros valores são possíveis nessa fase.
+// Os demais só existem como classificação escolhida no momento do encerramento,
+// porque representam uma conclusão humana (desistência, recusa definitiva,
+// atendimento informativo) que nenhum campo existente registra sozinho.
+export type NegotiationResult =
+  | 'em_negociacao'
+  | 'venda_confirmada'
+  | 'orcamento_recusado'
+  | 'cliente_desistiu'
+  | 'encerrado_sem_venda'
+  | 'sem_retorno_encerrado'
+  | 'informativo_sem_negociacao';
+
+// Execução do pedido, só aplicável quando a negociação terminou em venda —
+// sempre derivada best-effort da mesa atual/entrega (ver deriveFulfillmentStage),
+// nunca armazenada: continua mudando mesmo depois do atendimento encerrado,
+// porque produção e pagamento seguem seu curso independente da conversa
+// comercial já ter terminado.
+export type FulfillmentStage = 'aguardando_aprovacao' | 'materiais' | 'producao' | 'entrega' | 'concluido';
+
+// Retrato financeiro no momento do encerramento — fica congelado dentro do
+// AttendanceClosureRecord como registro histórico ("o que se sabia quando
+// encerramos"); a situação financeira ATUAL continua sendo lida em tempo real
+// de negotiation/financialData (ver computeOrderFinancialSnapshot), inclusive
+// depois do encerramento.
+export interface AttendanceClosureFinancialSnapshot {
+  saleValueCents: number | null;
+  totalReceivedCents: number;
+  balanceDueCents: number | null;
+  hasCancellationOrRefund: boolean;
+}
+
+export interface AttendanceClosureRecord {
+  id: string;
+  negotiationResult: NegotiationResult;
+  summary: string; // resumo de como o atendimento terminou
+  reason?: string; // motivo, obrigatório quando não houve venda
+  nextAction?: string; // próxima providência, quando existir
+  // Data efetiva do encerramento, informada por um humano — nunca inventada.
+  // Quando ninguém sabe a data real, effectiveClosedAtUnknown fica true e
+  // effectiveClosedAt fica null, de forma explícita (nunca silenciosamente
+  // igual a "agora").
+  effectiveClosedAt: string | null;
+  effectiveClosedAtUnknown: boolean;
+  recordedAt: string; // quando o sistema recebeu esta informação (now() do servidor)
+  closedBy: string;
+  linkedOrderId?: string; // sempre o próprio id do atendimento, quando há venda vinculada
+  financialSnapshot?: AttendanceClosureFinancialSnapshot;
+  fulfillmentStage?: FulfillmentStage;
+}
+
+// Cada reabertura arquiva o encerramento anterior aqui, preservando data e
+// resultado originais — nunca apaga, nunca duplica venda/receita no relatório
+// (o relatório sempre lê o `closure` ATUAL, não o histórico).
+export interface AttendanceReopenRecord {
+  id: string;
+  reopenedAt: string;
+  reopenedBy: string;
+  reason: string;
+  previousClosure: AttendanceClosureRecord;
+}
+
+export interface ContactAttemptRecord {
+  id: string;
+  at: string;
+  by: string;
+  notes?: string;
+}
+
 export interface OrderInstallment {
   index: number;
   valueCents: number;
@@ -1072,6 +1157,22 @@ export interface AttendanceRecord {
     confirmedBy?: string;
     notes?: string;
   };
+
+  // Finalização do atendimento — ver bloco de tipos acima (AttendanceStage,
+  // NegotiationResult, AttendanceClosureRecord). Presente e não-null = o
+  // atendimento está encerrado; ausente/null = em andamento. Nunca removido ao
+  // reabrir — vai para closureHistory, preservando a data/resultado originais.
+  closure?: AttendanceClosureRecord | null;
+  closureHistory?: AttendanceReopenRecord[];
+  // Tentativas de contato registradas manualmente (ligação, mensagem, etc.) —
+  // usado só para aplicar a regra configurada de encerramento por falta de
+  // retorno (WorkshopSettings.noResponseClosureRule); nunca para inferir
+  // desistência por conta própria.
+  contactAttempts?: ContactAttemptRecord[];
+  // Pendência de confirmação gerada quando a regra de "sem retorno" bate o
+  // prazo/tentativas configurados — nunca encerra sozinha; só avisa o
+  // responsável pra decidir (ver seção 3 do autoAdvanceAttendances).
+  closurePendency?: { reason: string; flaggedAt: string };
 }
 
 export type RawMaterialCategory =
@@ -1520,6 +1621,24 @@ export interface WorkshopSettings {
     defaultMarginPercent?: number;
     maxDiscountPercent?: number;
     feePercent?: number;
+    updatedAt?: string;
+    updatedBy?: string;
+  };
+  // Fuso horário da empresa — usado para calcular corretamente em qual mês cada
+  // evento (abertura, encerramento, venda, recebimento, entrega) de fato aconteceu
+  // no relatório mensal. Sem isso configurado, assume America/Sao_Paulo (mesmo
+  // offset de todo o Brasil hoje, já que não há mais horário de verão).
+  companyTimeZone?: string;
+  // Regra de encerramento por falta de retorno do cliente — nunca encerra sozinha:
+  // só gera uma PENDÊNCIA de confirmação para o responsável quando o atendimento
+  // está "aguardando cliente" há mais dias que daysWithoutResponse E já houve pelo
+  // menos minContactAttempts tentativas de contato registradas (ver
+  // AttendanceRecord.contactAttempts). Desabilitada por padrão — precisa ser
+  // configurada explicitamente, como pedido.
+  noResponseClosureRule?: {
+    enabled: boolean;
+    daysWithoutResponse: number;
+    minContactAttempts: number;
     updatedAt?: string;
     updatedBy?: string;
   };

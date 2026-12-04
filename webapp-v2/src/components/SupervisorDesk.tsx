@@ -45,6 +45,14 @@ import {
   ReadyMadeProduct,
 } from '../types';
 import { formatCurrencyBRL } from '../utils/calculations';
+import {
+  ATTENDANCE_STAGE_LABELS,
+  NEGOTIATION_RESULT_LABELS,
+  FULFILLMENT_STAGE_LABELS,
+  deriveAttendanceStage,
+  getLiveNegotiationResult,
+  deriveFulfillmentStage,
+} from '../utils/attendanceLifecycle';
 import { AgentVoiceTextChat } from './AgentVoiceTextChat';
 import { AgentPortrait } from './AgentPortrait';
 
@@ -146,9 +154,51 @@ export const SupervisorDesk: React.FC<SupervisorDeskProps> = ({
 }) => {
   const handleOpenAttendance = onOpenOrder || onOpenOrderWorkflow;
   const [activeTab, setActiveTab] = useState<
-    'painel' | 'pedidos' | 'campanhas' | 'compras' | 'automacao' | 'chat'
+    'painel' | 'pedidos' | 'campanhas' | 'compras' | 'automacao' | 'chat' | 'relatorio'
   >('painel');
   const [searchTerm, setSearchTerm] = useState('');
+
+  // --- Relatório Mensal (ver /api/reports/monthly) — sempre dados reais do
+  // servidor, calculados no fuso horário da empresa, nunca o estado atual no
+  // lugar do histórico de um mês já encerrado.
+  const [reportMonth, setReportMonth] = useState<string>(() => new Date().toISOString().slice(0, 7));
+  const [monthlyReport, setMonthlyReport] = useState<any>(null);
+  const [isLoadingReport, setIsLoadingReport] = useState(false);
+  const [reportError, setReportError] = useState<string | null>(null);
+  const [expandedReportSection, setExpandedReportSection] = useState<string | null>(null);
+
+  const loadMonthlyReport = useCallback(async (month: string) => {
+    setIsLoadingReport(true);
+    setReportError(null);
+    try {
+      const res = await fetch(`/api/reports/monthly?month=${month}`);
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setReportError(data.error || 'Erro ao carregar o relatório mensal.');
+        return;
+      }
+      setMonthlyReport(data);
+    } catch {
+      setReportError('Falha de rede ao carregar o relatório mensal.');
+    } finally {
+      setIsLoadingReport(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'relatorio') {
+      loadMonthlyReport(reportMonth);
+    }
+  }, [activeTab, reportMonth, loadMonthlyReport]);
+
+  // Pendências pós-venda e de confirmação de encerramento — direto dos
+  // atendimentos já carregados (sem fetch extra): Helena precisa ver onde o
+  // processo está travado, mesmo depois do atendimento comercial encerrado.
+  const closurePendencies = attendances.filter((a) => a.closurePendency && !a.closure);
+  const postSalePendencies = attendances.filter((a) => {
+    const stage = deriveFulfillmentStage(a);
+    return stage != null && stage !== 'concluido';
+  });
 
   // --- Automação & Tarefas (seção real, nunca simulada — ver /api/tasks e
   // /api/chat/history no servidor) ---
@@ -603,7 +653,8 @@ export const SupervisorDesk: React.FC<SupervisorDeskProps> = ({
           { id: 'campanhas', label: `3. Campanhas Marketing (${scheduledCampaigns.length})` },
           { id: 'compras', label: `4. Compras & Estoque Crítico (${criticalMaterials.length})` },
           { id: 'automacao', label: `5. Automação & Tarefas (${backgroundTasks.filter((t) => t.status === 'na_fila' || t.status === 'executando').length})` },
-          { id: 'chat', label: '6. Chat de Voz & Texto com Helena' },
+          { id: 'relatorio', label: `6. Relatório Mensal & Encerramentos (${closurePendencies.length})` },
+          { id: 'chat', label: '7. Chat de Voz & Texto com Helena' },
         ].map((t) => (
           <button
             key={t.id}
@@ -1571,6 +1622,255 @@ export const SupervisorDesk: React.FC<SupervisorDeskProps> = ({
                             </td>
                           </tr>
                         ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ABA 6: RELATÓRIO MENSAL & ENCERRAMENTOS — dados reais do servidor
+             (ver /api/reports/monthly), calculados no fuso da empresa; pendências
+             direto dos atendimentos já carregados. */}
+        {activeTab === 'relatorio' && (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h3 className="font-bold text-sm text-[#181512]">Relatório Mensal</h3>
+              <div className="flex items-center gap-2">
+                <input
+                  type="month"
+                  value={reportMonth}
+                  onChange={(e) => setReportMonth(e.target.value)}
+                  className="rounded-lg border border-[#D6CFC5] px-3 py-2 text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => loadMonthlyReport(reportMonth)}
+                  className="px-3 py-2 rounded-lg border border-[#D6CFC5] text-xs font-semibold text-[#6B6257] flex items-center gap-1.5"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Atualizar
+                </button>
+              </div>
+            </div>
+
+            {isLoadingReport && <p className="text-xs text-[#6B6257]">Calculando relatório...</p>}
+            {reportError && <p className="text-xs text-red-700">{reportError}</p>}
+
+            {monthlyReport && !isLoadingReport && (
+              <div className="space-y-5">
+                <p className="text-[11px] text-[#6B6257]">
+                  Mês de referência: {monthlyReport.month} · Fuso horário: {monthlyReport.companyTimeZone}
+                </p>
+
+                {/* ATENDIMENTOS */}
+                <div>
+                  <h4 className="text-xs font-bold text-[#9A7138] uppercase mb-2">Atendimentos</h4>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    {[
+                      ['Abertos no mês', monthlyReport.attendances.openedInMonth.count, 'openedInMonth'],
+                      ['Encerrados no mês', monthlyReport.attendances.closedInMonth.count, 'closedInMonth'],
+                      ['Ainda abertos no fim do mês', monthlyReport.attendances.stillOpenAtMonthEnd.count, 'stillOpenAtMonthEnd'],
+                    ].map(([label, count, key]: any) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setExpandedReportSection(expandedReportSection === key ? null : key)}
+                        className="bg-[#FAF8F5] border border-[#E5DEC9] rounded-lg p-3 text-left hover:bg-[#F3EEE3]"
+                      >
+                        <p className="text-[10px] uppercase font-bold text-[#9A7138]">{label}</p>
+                        <p className="text-xl font-bold font-mono text-[#181512] mt-1">{count}</p>
+                      </button>
+                    ))}
+                    <div className="bg-[#FAF8F5] border border-[#E5DEC9] rounded-lg p-3">
+                      <p className="text-[10px] uppercase font-bold text-[#9A7138]">Tempo médio de atendimento</p>
+                      <p className="text-xl font-bold font-mono text-[#181512] mt-1">
+                        {monthlyReport.attendances.averageAttendanceDurationDays != null
+                          ? `${monthlyReport.attendances.averageAttendanceDurationDays.toFixed(1)} dias`
+                          : '—'}
+                      </p>
+                      <p className="text-[10px] text-[#6B6257]">
+                        Amostra: {monthlyReport.attendances.durationSampleSize} com datas válidas
+                      </p>
+                    </div>
+                  </div>
+
+                  {Object.keys(monthlyReport.attendances.closuresByResult || {}).length > 0 && (
+                    <div className="mt-3 text-xs">
+                      <p className="font-semibold text-[#181512] mb-1">Encerramentos por resultado</p>
+                      <div className="flex flex-wrap gap-2">
+                        {Object.entries(monthlyReport.attendances.closuresByResult).map(([result, data]: any) => (
+                          <span key={result} className="px-2.5 py-1 rounded-full bg-stone-100 text-stone-800 text-[11px] font-semibold">
+                            {NEGOTIATION_RESULT_LABELS[result as keyof typeof NEGOTIATION_RESULT_LABELS] || result}: {data.count}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {['openedInMonth', 'closedInMonth', 'stillOpenAtMonthEnd'].includes(expandedReportSection || '') && (
+                    <div className="mt-2 border border-[#E5DEC9] rounded-lg p-3 text-[11px] space-y-1 max-h-48 overflow-y-auto">
+                      {(monthlyReport.attendances[expandedReportSection!].items || []).map((it: any) => (
+                        <div key={it.id} className="flex justify-between">
+                          <span className="font-mono">{it.attendanceNumber}</span>
+                          <span>{it.clientName}</span>
+                        </div>
+                      ))}
+                      {(monthlyReport.attendances[expandedReportSection!].items || []).length === 0 && (
+                        <p className="text-[#6B6257]">Nenhum registro.</p>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* VENDAS */}
+                <div>
+                  <h4 className="text-xs font-bold text-[#9A7138] uppercase mb-2">Vendas</h4>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="bg-[#FAF8F5] border border-[#E5DEC9] rounded-lg p-3">
+                      <p className="text-[10px] uppercase font-bold text-[#9A7138]">Valor Total Vendido</p>
+                      <p className="text-lg font-bold font-mono text-[#181512] mt-1">
+                        {formatCurrencyBRL(monthlyReport.sales.totalSalesValueCents)}
+                      </p>
+                    </div>
+                    <div className="bg-[#FAF8F5] border border-[#E5DEC9] rounded-lg p-3">
+                      <p className="text-[10px] uppercase font-bold text-[#9A7138]">Ticket Médio</p>
+                      <p className="text-lg font-bold font-mono text-[#181512] mt-1">
+                        {monthlyReport.sales.averageTicketCents != null ? formatCurrencyBRL(monthlyReport.sales.averageTicketCents) : '—'}
+                      </p>
+                    </div>
+                    <div className="bg-[#FAF8F5] border border-[#E5DEC9] rounded-lg p-3">
+                      <p className="text-[10px] uppercase font-bold text-[#9A7138]">Reforma</p>
+                      <p className="text-lg font-bold font-mono text-[#181512] mt-1">{monthlyReport.sales.reforma.count}</p>
+                    </div>
+                    <div className="bg-[#FAF8F5] border border-[#E5DEC9] rounded-lg p-3">
+                      <p className="text-[10px] uppercase font-bold text-[#9A7138]">Fabricação sob Encomenda</p>
+                      <p className="text-lg font-bold font-mono text-[#181512] mt-1">{monthlyReport.sales.fabricacaoSobEncomenda.count}</p>
+                    </div>
+                    <div className="bg-[#FAF8F5] border border-[#E5DEC9] rounded-lg p-3">
+                      <p className="text-[10px] uppercase font-bold text-[#9A7138]">Produtos Prontos</p>
+                      <p className="text-lg font-bold font-mono text-[#181512] mt-1">
+                        {monthlyReport.sales.produtosProntos.count} ({formatCurrencyBRL(monthlyReport.sales.produtosProntos.valueCents)})
+                      </p>
+                    </div>
+                  </div>
+                  {monthlyReport.sales.salesWithUnknownConfirmationDate.count > 0 && (
+                    <p className="mt-2 text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                      {monthlyReport.sales.salesWithUnknownConfirmationDate.count} venda(s) confirmada(s) sem data de decisão do
+                      cliente registrada — não entram no total deste mês até a data ser informada.
+                    </p>
+                  )}
+                </div>
+
+                {/* FINANCEIRO */}
+                <div>
+                  <h4 className="text-xs font-bold text-[#9A7138] uppercase mb-2">Financeiro</h4>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    <div className="bg-[#FAF8F5] border border-[#E5DEC9] rounded-lg p-3">
+                      <p className="text-[10px] uppercase font-bold text-[#9A7138]">Recebido no Mês</p>
+                      <p className="text-lg font-bold font-mono text-emerald-800 mt-1">
+                        {formatCurrencyBRL(monthlyReport.financeiro.receivedInMonthCents)}
+                      </p>
+                    </div>
+                    <div className="bg-[#FAF8F5] border border-[#E5DEC9] rounded-lg p-3">
+                      <p className="text-[10px] uppercase font-bold text-[#9A7138]">Cancelamentos/Estornos no Mês</p>
+                      <p className="text-lg font-bold font-mono text-red-800 mt-1">
+                        {formatCurrencyBRL(monthlyReport.financeiro.refundedInMonthCents)}
+                      </p>
+                    </div>
+                    <div className="bg-[#FAF8F5] border border-[#E5DEC9] rounded-lg p-3">
+                      <p className="text-[10px] uppercase font-bold text-[#9A7138]">
+                        Saldo a Receber (na data de referência)
+                      </p>
+                      <p className="text-lg font-bold font-mono text-[#181512] mt-1">
+                        {formatCurrencyBRL(monthlyReport.financeiro.balanceDueAsOfMonthEnd.totalCents)}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* EXECUÇÃO */}
+                <div>
+                  <h4 className="text-xs font-bold text-[#9A7138] uppercase mb-2">Execução</h4>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="bg-[#FAF8F5] border border-[#E5DEC9] rounded-lg p-3">
+                      <p className="text-[10px] uppercase font-bold text-[#9A7138]">Entregues no Mês</p>
+                      <p className="text-lg font-bold font-mono text-[#181512] mt-1">
+                        {monthlyReport.execucao.deliveredInMonth.count}
+                      </p>
+                    </div>
+                    <div className="bg-[#FAF8F5] border border-[#E5DEC9] rounded-lg p-3">
+                      <p className="text-[10px] uppercase font-bold text-[#9A7138]">Ainda em Execução (agora)</p>
+                      <p className="text-lg font-bold font-mono text-[#181512] mt-1">
+                        {monthlyReport.execucao.stillInExecution.count}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* PENDÊNCIAS — direto dos atendimentos carregados, sem fetch extra */}
+            <div className="pt-4 border-t border-[#E5DEC9]">
+              <h4 className="text-xs font-bold text-[#9A7138] uppercase mb-2">
+                Pendências de Confirmação de Encerramento ({closurePendencies.length})
+              </h4>
+              {closurePendencies.length === 0 ? (
+                <p className="text-xs text-[#6B6257]">Nenhuma pendência de confirmação no momento.</p>
+              ) : (
+                <div className="space-y-2">
+                  {closurePendencies.map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      onClick={() => handleOpenAttendance?.(a.id)}
+                      className="w-full text-left bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs hover:bg-amber-100"
+                    >
+                      <p className="font-bold text-[#181512]">
+                        {a.attendanceNumber} — {a.clientName}
+                      </p>
+                      <p className="text-amber-900 mt-0.5">{a.closurePendency!.reason}</p>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <h4 className="text-xs font-bold text-[#9A7138] uppercase mb-2 mt-5">
+                Pendências Pós-Venda — Execução/Pagamento em Andamento ({postSalePendencies.length})
+              </h4>
+              {postSalePendencies.length === 0 ? (
+                <p className="text-xs text-[#6B6257]">Nenhuma venda confirmada com execução pendente.</p>
+              ) : (
+                <div className="border border-[#E5DEC9] rounded-xl overflow-hidden">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-[#181512] text-[#F9F6F0]">
+                        <th className="py-2 px-3">Atendimento</th>
+                        <th className="py-2 px-3">Cliente</th>
+                        <th className="py-2 px-3">Situação</th>
+                        <th className="py-2 px-3">Execução</th>
+                        <th className="py-2 px-3 text-right">Ação</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#EFECE6]">
+                      {postSalePendencies.map((a) => (
+                        <tr key={a.id} className="hover:bg-[#FAF8F5]">
+                          <td className="py-2 px-3 font-mono font-bold text-[#9A7138]">{a.attendanceNumber}</td>
+                          <td className="py-2 px-3 font-semibold text-[#181512]">{a.clientName}</td>
+                          <td className="py-2 px-3">{ATTENDANCE_STAGE_LABELS[deriveAttendanceStage(a)]}</td>
+                          <td className="py-2 px-3">{FULFILLMENT_STAGE_LABELS[deriveFulfillmentStage(a)!]}</td>
+                          <td className="py-2 px-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => handleOpenAttendance?.(a.id)}
+                              className="text-[#9A7138] font-semibold hover:underline"
+                            >
+                              Abrir
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
                     </tbody>
                   </table>
                 </div>

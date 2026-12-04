@@ -189,7 +189,27 @@ import type {
   ReadyMadeProductManual,
   ReadyMadeProductManualItem,
   ReadyMadeExplodedView,
+  AttendanceClosureRecord,
+  AttendanceReopenRecord,
+  NegotiationResult,
+  ContactAttemptRecord,
 } from './src/types.ts';
+import {
+  deriveAttendanceStage,
+  getLiveNegotiationResult,
+  deriveFulfillmentStage,
+  getAllOrderFinancialTransactions,
+  getRealizedCashEventsFor,
+  resolveSaleValueCents,
+  resolveSaleConfirmationDate,
+  computeOrderFinancialSnapshot,
+  validateFinalizeInput,
+  monthKeyInTimeZone,
+  endOfMonthInTimeZone,
+  startOfMonthInTimeZone,
+  DEFAULT_COMPANY_TIME_ZONE,
+  CLOSURE_ONLY_NEGOTIATION_RESULTS,
+} from './src/utils/attendanceLifecycle.ts';
 import { INSPECTION_COMPONENT_LABELS, INSPECTION_MARKING_LABELS } from './src/types.ts';
 import { FURNITURE_AREAS, REUSE_COMPONENTS } from './src/types.ts';
 import {
@@ -4577,6 +4597,51 @@ function autoAdvanceAttendances(store: PersistentStore): string[] {
     }
   }
 
+  // 5. Regra de "sem retorno" configurada (WorkshopSettings.noResponseClosureRule) —
+  //    NUNCA encerra sozinha. Silêncio do cliente não comprova desistência; só
+  //    gera uma pendência de confirmação pro responsável quando o atendimento está
+  //    "aguardando cliente" há mais dias que o prazo configurado E já houve pelo
+  //    menos o número mínimo de tentativas de contato registradas manualmente.
+  //    Desligada por padrão — precisa ser configurada explicitamente.
+  const rule = store.settings?.noResponseClosureRule;
+  if (rule?.enabled) {
+    for (const attendance of store.attendances) {
+      if (attendance.closure) continue;
+      if (attendance.closurePendency) continue;
+      if (deriveAttendanceStage(attendance) !== 'aguardando_cliente') continue;
+
+      const contactAttempts = attendance.contactAttempts || [];
+      if (contactAttempts.length < rule.minContactAttempts) continue;
+
+      // Nunca usa attendance.updatedAt como base: esse campo é tocado por
+      // qualquer automação do sistema (handoff, cotação, etc.), não só por um
+      // sinal real do cliente — usaria isso pra "resetar" o relógio de
+      // silêncio sem o cliente ter feito nada. Só a última tentativa de
+      // contato registrada manualmente conta; sem nenhuma (minContactAttempts
+      // configurado como 0), cai no createdAt como única referência estável.
+      const lastSignalAt = contactAttempts.reduce(
+        (latest, c) => (!latest || c.at > latest ? c.at : latest),
+        contactAttempts.length > 0 ? contactAttempts[0].at : attendance.createdAt
+      );
+      const daysSinceLastSignal = (Date.now() - new Date(lastSignalAt).getTime()) / (1000 * 60 * 60 * 24);
+      if (daysSinceLastSignal < rule.daysWithoutResponse) continue;
+
+      attendance.closurePendency = {
+        reason: `Sem retorno do cliente há ${Math.floor(daysSinceLastSignal)} dia(s), após ${contactAttempts.length} tentativa(s) de contato registrada(s). Confirme se deve ser encerrado como "sem retorno" ou se o atendimento continua.`,
+        flaggedAt: now,
+      };
+      attendance.auditHistory.unshift({
+        id: `log-${Date.now()}`,
+        timestamp: now,
+        actor: 'Sistema (regra de sem retorno)',
+        stage: 'Finalização do Atendimento',
+        action: 'Pendência de confirmação gerada — possível encerramento por falta de retorno',
+        details: attendance.closurePendency.reason,
+      });
+      logs.push(`${attendance.attendanceNumber}: pendência de "sem retorno" gerada para confirmação do responsável.`);
+    }
+  }
+
   return logs;
 }
 
@@ -6078,8 +6143,14 @@ function computeFactoryFinancialSummary(
   const office: SharedOfficeData = store.officeData || createDefaultOfficeData();
   const targetMonth = month || currentMonthKey();
 
+  // Causa raiz encontrada nesta auditoria: pagamentos registrados pelo painel de
+  // Negociação (POST /api/orders/:id/payments, grava em order.negotiation.transactions)
+  // nunca apareciam aqui, que só lia order.financialData.transactions — dois
+  // registros financeiros reais, não reconciliados. getAllOrderFinancialTransactions
+  // une os dois (sem duplicar, dedup por id) para que este resumo — e o relatório
+  // mensal — reflitam todo pagamento já registrado, por qualquer um dos caminhos.
   const orderTransactions: FinancialTransaction[] = store.attendances.flatMap((a) =>
-    (a.financialData?.transactions || []).map((t) => ({
+    getAllOrderFinancialTransactions(a).map((t) => ({
       ...t,
       orderId: a.id,
       orderNumber: a.attendanceNumber,
@@ -8785,6 +8856,217 @@ Sua tarefa agora é só montar o plano de corte técnico (tecidos e espumas) de 
 
   // Pedro envia um pedido de compra formal e estruturado para a Ana (Compras & Suprimentos),
   // a partir da lista de materiais vigente — nunca monta um pacote vazio ou inventado.
+  // ==========================================================================
+  // FINALIZAÇÃO DE ATENDIMENTOS — encerrar, reabrir e registrar tentativas de
+  // contato. Nunca apaga dados nem o cliente: só registra separadamente o
+  // encerramento (ver AttendanceClosureRecord em src/types.ts). Impede
+  // encerramento incompleto (validateFinalizeInput) e duplicado (idempotência
+  // abaixo), e nunca inventa a data real de encerramento.
+  // ==========================================================================
+  app.post('/api/attendances/:id/finalize', (req, res) => {
+    try {
+      const store = loadStore();
+      const { id } = req.params;
+      const attendance = store.attendances.find((a) => a.id === id);
+      if (!attendance) {
+        res.status(404).json({ error: 'Atendimento não encontrado.' });
+        return;
+      }
+
+      if (attendance.closure) {
+        res.status(409).json({
+          error: 'Este atendimento já está encerrado. Reabra antes de finalizar novamente (evita duplicar o encerramento).',
+        });
+        return;
+      }
+
+      const {
+        negotiationResult,
+        summary,
+        reason,
+        nextAction,
+        effectiveClosedAt,
+        effectiveClosedAtUnknown,
+        closedBy,
+      } = req.body as {
+        negotiationResult?: NegotiationResult;
+        summary?: string;
+        reason?: string;
+        nextAction?: string;
+        effectiveClosedAt?: string | null;
+        effectiveClosedAtUnknown?: boolean;
+        closedBy?: string;
+      };
+
+      const input = {
+        negotiationResult: negotiationResult as NegotiationResult,
+        summary: summary || '',
+        reason,
+        nextAction,
+        effectiveClosedAt: effectiveClosedAt ?? null,
+        effectiveClosedAtUnknown: Boolean(effectiveClosedAtUnknown),
+        closedBy: closedBy || '',
+      };
+
+      const missing = validateFinalizeInput(attendance, input);
+      if (missing.length > 0) {
+        res.status(400).json({
+          error: 'Não é possível encerrar este atendimento ainda. Preencha o que falta antes de continuar.',
+          missing,
+        });
+        return;
+      }
+
+      const now = new Date().toISOString();
+      const financialSnapshot = computeOrderFinancialSnapshot(attendance, now);
+      const fulfillmentStage = deriveFulfillmentStage(attendance);
+
+      const closure: AttendanceClosureRecord = {
+        id: `closure-${Date.now()}`,
+        negotiationResult: input.negotiationResult,
+        summary: input.summary.trim(),
+        reason: input.reason?.trim() || undefined,
+        nextAction: input.nextAction?.trim() || undefined,
+        effectiveClosedAt: input.effectiveClosedAtUnknown ? null : (input.effectiveClosedAt || null),
+        effectiveClosedAtUnknown: input.effectiveClosedAtUnknown,
+        recordedAt: now,
+        closedBy: input.closedBy.trim(),
+        linkedOrderId: input.negotiationResult === 'venda_confirmada' ? attendance.id : undefined,
+        financialSnapshot,
+        fulfillmentStage: fulfillmentStage || undefined,
+      };
+
+      attendance.closure = closure;
+      attendance.closurePendency = undefined;
+      attendance.updatedAt = now;
+      attendance.auditHistory.unshift({
+        id: `log-${Date.now()}`,
+        timestamp: now,
+        actor: closure.closedBy,
+        stage: 'Finalização do Atendimento',
+        action: `Atendimento encerrado — ${closure.negotiationResult}`,
+        details: closure.summary,
+      });
+
+      saveStore(store);
+      broadcastRealtimeEvent({
+        type: 'attendance:updated',
+        timestamp: now,
+        sourceStationName: closure.closedBy,
+        attendance,
+      });
+
+      res.json({ ok: true, attendance });
+    } catch (error) {
+      console.error('Erro ao finalizar atendimento:', error);
+      res.status(500).json({ error: 'Erro ao finalizar atendimento.' });
+    }
+  });
+
+  app.post('/api/attendances/:id/reopen', (req, res) => {
+    try {
+      const store = loadStore();
+      const { id } = req.params;
+      const attendance = store.attendances.find((a) => a.id === id);
+      if (!attendance) {
+        res.status(404).json({ error: 'Atendimento não encontrado.' });
+        return;
+      }
+      if (!attendance.closure) {
+        res.status(400).json({ error: 'Este atendimento não está encerrado — não há o que reabrir.' });
+        return;
+      }
+
+      const { reason, reopenedBy } = req.body as { reason?: string; reopenedBy?: string };
+      if (!reason || !reason.trim()) {
+        res.status(400).json({ error: 'Informe o motivo da reabertura.' });
+        return;
+      }
+      if (!reopenedBy || !reopenedBy.trim()) {
+        res.status(400).json({ error: 'Informe quem está reabrindo o atendimento.' });
+        return;
+      }
+
+      const now = new Date().toISOString();
+      const reopenRecord: AttendanceReopenRecord = {
+        id: `reopen-${Date.now()}`,
+        reopenedAt: now,
+        reopenedBy: reopenedBy.trim(),
+        reason: reason.trim(),
+        previousClosure: attendance.closure,
+      };
+
+      attendance.closureHistory = [...(attendance.closureHistory || []), reopenRecord];
+      attendance.closure = null;
+      attendance.updatedAt = now;
+      attendance.auditHistory.unshift({
+        id: `log-${Date.now()}`,
+        timestamp: now,
+        actor: reopenedBy.trim(),
+        stage: 'Finalização do Atendimento',
+        action: 'Atendimento reaberto',
+        details: reason.trim(),
+      });
+
+      saveStore(store);
+      broadcastRealtimeEvent({
+        type: 'attendance:updated',
+        timestamp: now,
+        sourceStationName: reopenedBy.trim(),
+        attendance,
+      });
+
+      res.json({ ok: true, attendance });
+    } catch (error) {
+      console.error('Erro ao reabrir atendimento:', error);
+      res.status(500).json({ error: 'Erro ao reabrir atendimento.' });
+    }
+  });
+
+  // Registro manual de tentativa de contato — nunca usado para inferir
+  // desistência por conta própria; só alimenta a regra configurada de
+  // encerramento por falta de retorno (ver autoAdvanceAttendances).
+  app.post('/api/attendances/:id/contact-attempts', (req, res) => {
+    try {
+      const store = loadStore();
+      const { id } = req.params;
+      const attendance = store.attendances.find((a) => a.id === id);
+      if (!attendance) {
+        res.status(404).json({ error: 'Atendimento não encontrado.' });
+        return;
+      }
+      const { by, notes } = req.body as { by?: string; notes?: string };
+      if (!by || !by.trim()) {
+        res.status(400).json({ error: 'Informe quem fez a tentativa de contato.' });
+        return;
+      }
+
+      const now = new Date().toISOString();
+      const attempt: ContactAttemptRecord = {
+        id: `contact-${Date.now()}`,
+        at: now,
+        by: by.trim(),
+        notes: notes?.trim() || undefined,
+      };
+      attendance.contactAttempts = [...(attendance.contactAttempts || []), attempt];
+      attendance.updatedAt = now;
+      attendance.auditHistory.unshift({
+        id: `log-${Date.now()}`,
+        timestamp: now,
+        actor: attempt.by,
+        stage: 'Finalização do Atendimento',
+        action: 'Tentativa de contato registrada',
+        details: attempt.notes || 'Sem observações.',
+      });
+
+      saveStore(store);
+      res.json({ ok: true, attendance });
+    } catch (error) {
+      console.error('Erro ao registrar tentativa de contato:', error);
+      res.status(500).json({ error: 'Erro ao registrar tentativa de contato.' });
+    }
+  });
+
   app.post('/api/attendances/:id/purchase-requests', (req, res) => {
     try {
       const store = loadStore();
@@ -14630,6 +14912,193 @@ Lembre-se: NUNCA mencione defeitos técnicos, materiais de oficina ou custos int
     } catch (error) {
       console.error('Erro ao calcular resumo financeiro da fábrica:', error);
       res.status(500).json({ error: 'Erro ao calcular resumo financeiro da fábrica.' });
+    }
+  });
+
+  // ===================== Relatório Mensal (Atendimentos, Vendas, Financeiro, Execução) =====================
+  // Usa a data de cada evento (abertura/encerramento/confirmação da venda/
+  // recebimento/entrega) no fuso configurado da empresa — nunca o estado
+  // atual no lugar do histórico de meses anteriores. Cada total vem com a
+  // lista dos registros que o compõem (attendanceId/attendanceNumber/clientName),
+  // pra sempre poder consultar o que está por trás do número.
+  app.get('/api/reports/monthly', (req, res) => {
+    try {
+      const store = loadStore();
+      const month = typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month)
+        ? req.query.month
+        : currentMonthKey();
+      const tz = store.settings?.companyTimeZone || DEFAULT_COMPANY_TIME_ZONE;
+      const monthEnd = endOfMonthInTimeZone(month, tz);
+
+      const ref = (a: AttendanceRecord) => ({ id: a.id, attendanceNumber: a.attendanceNumber, clientName: a.clientName });
+
+      // ---------------- ATENDIMENTOS ----------------
+      const openedInMonth = store.attendances.filter((a) => monthKeyInTimeZone(a.createdAt, tz) === month);
+      const closedInMonth = store.attendances.filter((a) => {
+        if (!a.closure) return false;
+        const dateForMonth = a.closure.effectiveClosedAtUnknown ? a.closure.recordedAt : a.closure.effectiveClosedAt;
+        return monthKeyInTimeZone(dateForMonth, tz) === month;
+      });
+      const stillOpenAtMonthEnd = store.attendances.filter((a) => {
+        const openedMonthKey = monthKeyInTimeZone(a.createdAt, tz);
+        if (!openedMonthKey || openedMonthKey > month) return false; // ainda não existia até o fim deste mês
+        if (!a.closure) return true;
+        // Comparação por mês de competência (não por instante): effectiveClosedAt
+        // pode ser uma data pura (YYYY-MM-DD, digitada por humano), que nunca deve
+        // ser comparada como string contra um instante ISO completo (um "2026-12-01"
+        // bate como "menor" que "2026-12-01T02:59:59.999Z" por ser só um prefixo mais
+        // curto — bug real encontrado e corrigido durante os testes desta sessão).
+        const closedDate = a.closure.effectiveClosedAtUnknown ? a.closure.recordedAt : a.closure.effectiveClosedAt;
+        const closedMonthKey = monthKeyInTimeZone(closedDate, tz);
+        return !closedMonthKey || closedMonthKey > month;
+      });
+
+      const closuresByResult: Record<string, { count: number; items: ReturnType<typeof ref>[] }> = {};
+      for (const a of closedInMonth) {
+        const key = a.closure!.negotiationResult;
+        if (!closuresByResult[key]) closuresByResult[key] = { count: 0, items: [] };
+        closuresByResult[key].count += 1;
+        closuresByResult[key].items.push(ref(a));
+      }
+
+      const durationsDays: number[] = [];
+      for (const a of closedInMonth) {
+        const closedAt = a.closure!.effectiveClosedAtUnknown ? null : a.closure!.effectiveClosedAt;
+        if (!closedAt || !a.createdAt) continue;
+        const days = (new Date(closedAt).getTime() - new Date(a.createdAt).getTime()) / (1000 * 60 * 60 * 24);
+        if (days >= 0 && !isNaN(days)) durationsDays.push(days);
+      }
+      const averageAttendanceDurationDays =
+        durationsDays.length > 0 ? durationsDays.reduce((s, d) => s + d, 0) / durationsDays.length : null;
+
+      // ---------------- VENDAS ----------------
+      const confirmedSales = store.attendances.filter((a) => getLiveNegotiationResult(a) === 'venda_confirmada');
+      const salesConfirmedInMonth = confirmedSales.filter((a) => {
+        const confDate = resolveSaleConfirmationDate(a);
+        return confDate ? monthKeyInTimeZone(confDate, tz) === month : false;
+      });
+      const salesWithUnknownConfirmationDate = confirmedSales.filter((a) => !resolveSaleConfirmationDate(a));
+
+      const readyMadeSalesInMonth = (store.julianoData?.sales || []).filter(
+        (s) => s.status === 'Concluída' && monthKeyInTimeZone(s.createdAt, tz) === month
+      );
+
+      const reformaSalesInMonth = salesConfirmedInMonth.filter((a) => (a.orderType || 'Reforma') === 'Reforma');
+      const fabricacaoSalesInMonth = salesConfirmedInMonth.filter((a) => a.orderType === 'Fabricação');
+
+      const orderSalesValueCents = salesConfirmedInMonth.reduce((s, a) => s + (resolveSaleValueCents(a) || 0), 0);
+      const readyMadeSalesValueCents = readyMadeSalesInMonth.reduce((s, p) => s + p.totalCents, 0);
+      const totalSalesValueCents = orderSalesValueCents + readyMadeSalesValueCents;
+      const salesCountWithKnownValue =
+        salesConfirmedInMonth.filter((a) => resolveSaleValueCents(a) != null).length + readyMadeSalesInMonth.length;
+      const averageTicketCents = salesCountWithKnownValue > 0
+        ? Math.round(totalSalesValueCents / salesCountWithKnownValue)
+        : null;
+
+      // ---------------- FINANCEIRO ----------------
+      // Une os dois registros de pagamento por pedido (financialData + negotiation,
+      // ver getAllOrderFinancialTransactions) com os lançamentos gerais da fábrica
+      // (onde a venda de produto pronto do Juliano também aparece, via
+      // ProductSale.generalTransactionId) — mesma fonte real usada pela Mila.
+      const allOrderTx = store.attendances.flatMap((a) => getAllOrderFinancialTransactions(a));
+      const allGeneralTx = store.officeData?.generalTransactions || [];
+      const allTx = [...allOrderTx, ...allGeneralTx];
+
+      const sumEventsInMonthFiltered = (txs: FinancialTransaction[], predicate: (t: FinancialTransaction) => boolean) =>
+        txs.filter(predicate).reduce((sum, t) => {
+          const events = getRealizedCashEventsFor(t).filter((ev) => monthKeyInTimeZone(ev.date, tz) === month);
+          return sum + events.reduce((s, ev) => s + ev.amountCents, 0);
+        }, 0);
+
+      const receivedInMonthCents = sumEventsInMonthFiltered(allTx, (t) => t.type === 'receita_cliente');
+      const refundedInMonthCents = sumEventsInMonthFiltered(allTx, (t) => t.type === 'estorno_cliente');
+      const refundsInMonth = allTx.filter(
+        (t) => t.type === 'estorno_cliente' && getRealizedCashEventsFor(t).some((ev) => monthKeyInTimeZone(ev.date, tz) === month)
+      );
+
+      // Saldo a receber NA DATA DE REFERÊNCIA (fim do mês escolhido) — calculado
+      // com os eventos até aquela data, nunca substituindo pelo estado atual.
+      const balanceDueAsOfMonthEnd = store.attendances
+        .filter((a) => {
+          const confDate = resolveSaleConfirmationDate(a);
+          const confMonthKey = monthKeyInTimeZone(confDate, tz);
+          return getLiveNegotiationResult(a) === 'venda_confirmada' && !!confMonthKey && confMonthKey <= month;
+        })
+        .map((a) => ({ attendance: a, snapshot: computeOrderFinancialSnapshot(a, monthEnd) }))
+        .filter((x) => (x.snapshot.balanceDueCents || 0) > 0);
+      const totalBalanceDueAsOfMonthEndCents = balanceDueAsOfMonthEnd.reduce(
+        (s, x) => s + (x.snapshot.balanceDueCents || 0),
+        0
+      );
+
+      // ---------------- EXECUÇÃO ----------------
+      const deliveredInMonth = store.attendances.filter(
+        (a) => a.delivery?.confirmedAt && monthKeyInTimeZone(a.delivery.confirmedAt, tz) === month
+      );
+      const readyMadeDeliveredInMonth = (store.julianoData?.sales || []).filter(
+        (s) => s.delivery?.confirmedAt && monthKeyInTimeZone(s.delivery.confirmedAt, tz) === month
+      );
+      const stillInExecution = confirmedSales.filter((a) => {
+        const stage = deriveFulfillmentStage(a);
+        return stage != null && stage !== 'concluido';
+      });
+
+      res.json({
+        ok: true,
+        month,
+        companyTimeZone: tz,
+        attendances: {
+          openedInMonth: { count: openedInMonth.length, items: openedInMonth.map(ref) },
+          closedInMonth: { count: closedInMonth.length, items: closedInMonth.map(ref) },
+          stillOpenAtMonthEnd: { count: stillOpenAtMonthEnd.length, items: stillOpenAtMonthEnd.map(ref) },
+          closuresByResult,
+          averageAttendanceDurationDays,
+          durationSampleSize: durationsDays.length,
+        },
+        sales: {
+          totalSalesValueCents,
+          averageTicketCents,
+          salesCountWithKnownValue,
+          reforma: { count: reformaSalesInMonth.length, items: reformaSalesInMonth.map(ref) },
+          fabricacaoSobEncomenda: { count: fabricacaoSalesInMonth.length, items: fabricacaoSalesInMonth.map(ref) },
+          produtosProntos: {
+            count: readyMadeSalesInMonth.length,
+            valueCents: readyMadeSalesValueCents,
+            items: readyMadeSalesInMonth.map((s) => ({ id: s.id, saleNumber: s.saleNumber, clientName: s.clientName })),
+          },
+          salesWithUnknownConfirmationDate: {
+            count: salesWithUnknownConfirmationDate.length,
+            items: salesWithUnknownConfirmationDate.map(ref),
+            note: 'Venda confirmada sem data de decisão do cliente registrada — não entra no total do mês até essa data ser informada.',
+          },
+        },
+        financeiro: {
+          receivedInMonthCents,
+          refundedInMonthCents,
+          refundsInMonth: refundsInMonth.map((t) => ({ id: t.id, orderId: t.orderId, description: t.description })),
+          balanceDueAsOfMonthEnd: {
+            totalCents: totalBalanceDueAsOfMonthEndCents,
+            items: balanceDueAsOfMonthEnd.map((x) => ({ ...ref(x.attendance), balanceDueCents: x.snapshot.balanceDueCents })),
+          },
+        },
+        execucao: {
+          deliveredInMonth: {
+            count: deliveredInMonth.length + readyMadeDeliveredInMonth.length,
+            items: [
+              ...deliveredInMonth.map(ref),
+              ...readyMadeDeliveredInMonth.map((s) => ({ id: s.id, saleNumber: s.saleNumber, clientName: s.clientName })),
+            ],
+          },
+          stillInExecution: {
+            count: stillInExecution.length,
+            items: stillInExecution.map((a) => ({ ...ref(a), fulfillmentStage: deriveFulfillmentStage(a) })),
+            note: 'Contagem atual (ao consultar o relatório), não atribuída ao mês selecionado — produção e pagamento seguem após o encerramento comercial.',
+          },
+        },
+      });
+    } catch (error) {
+      console.error('Erro ao calcular relatório mensal:', error);
+      res.status(500).json({ error: 'Erro ao calcular relatório mensal.' });
     }
   });
 

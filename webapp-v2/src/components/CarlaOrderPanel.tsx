@@ -13,6 +13,7 @@ import {
 import { AttendanceRecord, WorkshopSettings, DepartmentId } from '../types';
 import { formatCurrencyBRL } from '../utils/calculations';
 import { OrderNegotiationPanel } from './OrderNegotiationPanel';
+import { AttendanceClosurePanel } from './AttendanceClosurePanel';
 
 interface CarlaOrderPanelProps {
   order: AttendanceRecord;
@@ -359,6 +360,14 @@ export const CarlaOrderPanel: React.FC<CarlaOrderPanelProps> = ({ order, setting
           </div>
         </div>
       )}
+
+      {/* Finalização do atendimento — disponível sempre, inclusive pra atendimentos
+          informativos/sem negociação que nunca chegam a ter orçamento itemizado. */}
+      <AttendanceClosurePanel
+        attendance={order}
+        defaultOperatorName={settings.responsibleDefaultName}
+        onUpdateOrder={onUpdateOrder}
+      />
 
       {/* Negociação e Pagamento (fluxo novo com orçamento itemizado — só aparece quando a
           Mila já homologou um orçamento itemizado para este pedido) */}
