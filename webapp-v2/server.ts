@@ -538,6 +538,96 @@ function createPurchaseRequestForLatestMaterialsList(
   return { ok: true, purchaseRequest, handoff, alreadyTransferred };
 }
 
+// Equivalente a createPurchaseRequestForLatestMaterialsList, mas pra Fabricação
+// Nova (Lucas) — a fonte dos itens é attendance.manufacturingData.materialRequirements
+// (a própria ficha técnica do Lucas, já cruzada com o catálogo real na geração),
+// nunca attendance.materialsLists (isso é só de Reforma). Chamada automaticamente
+// quando o Tapeceiro Técnico libera o plano técnico de uma Fabricação (ver rota
+// /technical-plan/release) — nunca para Reforma, que já tem seu próprio caminho
+// automático via Pedro + "Lista aprovada", pra não mandar duas cotações pro mesmo
+// pedido por dois caminhos diferentes.
+function createPurchaseRequestForManufacturingProject(
+  store: PersistentStore,
+  attendance: AttendanceRecord,
+  params: { sourcingNotes: string; actor: string }
+):
+  | { ok: true; purchaseRequest: PurchaseRequestPackage; handoff: OrderHandoffEntry; alreadyTransferred: boolean }
+  | { ok: false; errorMessage: string } {
+  const plan = attendance.manufacturingData;
+  const materials = plan?.materialRequirements || plan?.materials || [];
+  if (!plan || materials.length === 0) {
+    return { ok: false, errorMessage: 'Nenhum material cadastrado na ficha técnica de fabricação ainda.' };
+  }
+
+  const now = new Date().toISOString();
+  const pendingQuantities = materials
+    .filter((m) => m.toPurchaseQuantity == null && m.totalRequired == null && m.totalOrderRequirement == null)
+    .map((m) => `${m.code || m.materialCode || m.id} (${m.materialName || m.name || 'material'}): quantidade pendente`);
+
+  // version (ex.: "v1.2") vira um número crescente só pra efeito de dedup — nunca
+  // reenviar pedido de compra pra exatamente a mesma revisão do plano já enviada.
+  const versionMatch = (plan.version || 'v1.0').match(/[\d.]+/);
+  const planRevisionNumber = versionMatch ? Math.round(parseFloat(versionMatch[0]) * 10) : 10;
+
+  const purchaseRequest: PurchaseRequestPackage = {
+    id: `pr-${Date.now()}`,
+    createdAt: now,
+    createdBy: params.actor,
+    attendanceId: attendance.id,
+    attendanceNumber: attendance.attendanceNumber,
+    clientName: attendance.clientName,
+    furnitureType: attendance.furnitureType,
+    proposalTier: attendance.selectedProposalTier || 'RECOMENDADA',
+    materialsListId: plan.id || `mfg-${attendance.id}`,
+    materialsListRevision: planRevisionNumber,
+    items: materials.map((m) => ({
+      component: m.code || m.materialCode || m.id,
+      materialName: m.materialName || m.name || 'Material não identificado',
+      specification: m.specification,
+      unit: m.purchaseUnit || m.unit || 'un',
+      purchaseQuantity: m.toPurchaseQuantity ?? m.totalRequired ?? m.totalOrderRequirement ?? null,
+      quantityStatus:
+        m.toPurchaseQuantity != null || m.totalRequired != null || m.totalOrderRequirement != null
+          ? 'Confirmada'
+          : 'Pendente de medição',
+    })),
+    technicalSummarySnapshot: {
+      conclusion: attendance.opinion.conclusion,
+      structureStateSummary: attendance.opinion.structureStateSummary,
+      damageExtentSummary: attendance.opinion.damageExtentSummary,
+      reasons: attendance.opinion.reasons,
+    },
+    visualReferencePhotoIds: attendance.photos.map((p) => p.id),
+    visualBoardPending: true,
+    pendingQuantities,
+    sourcingNotes: params.sourcingNotes,
+    status: 'aguardando_cotacao',
+  };
+
+  attendance.purchaseRequests = [...(attendance.purchaseRequests || []), purchaseRequest];
+
+  const { handoff, alreadyTransferred } = createOrderHandoff(store, attendance, {
+    fromDesk: 'lucas_projetos',
+    toDesk: 'ana_compras',
+    reason: `Pedido de compra ${purchaseRequest.id} para a ficha técnica de fabricação (plano ${plan.version}).`,
+    completedSummary: `Plano técnico ${plan.version} liberado com ${materials.length} material(is).`,
+    pendingItems: pendingQuantities,
+    nextActionExpected: 'Cotar os itens do pedido de compra e devolver o preço total/catálogo à Mila.',
+  });
+
+  attendance.auditHistory.unshift({
+    id: `log-${Date.now()}`,
+    timestamp: now,
+    actor: params.actor,
+    stage: 'Pedido de Compra',
+    action: 'Pedido de compra enviado para Ana (Compras & Suprimentos)',
+    details: `Pedido ${purchaseRequest.id} com ${purchaseRequest.items.length} item(ns) da ficha técnica de fabricação.`,
+  });
+  attendance.updatedAt = now;
+
+  return { ok: true, purchaseRequest, handoff, alreadyTransferred };
+}
+
 const DEFAULT_MATERIALS: MaterialCatalogItem[] = [
   // 1. ESPUMAS
   {
@@ -4203,6 +4293,37 @@ function autoAdvanceAttendances(store: PersistentStore): string[] {
     });
     if (result.ok) {
       logs.push(`${attendance.attendanceNumber}: pedido de compra ${result.purchaseRequest.id} enviado automaticamente para Ana.`);
+    }
+  }
+
+  // 4. Rede de segurança equivalente ao passo 3, mas para Fabricação Nova (Lucas):
+  //    normalmente o envio já acontece dentro de /technical-plan/release, mas se
+  //    por algum motivo um plano ficar "Liberado pelo responsável" sem pedido de
+  //    compra correspondente (ex.: versão antiga do código, falha pontual), esta
+  //    varredura resolve sozinha no próximo minuto. Dedup pelo mesmo par
+  //    materialsListId (= plan.id) + materialsListRevision.
+  for (const attendance of store.attendances) {
+    if (attendance.orderType !== 'Fabricação') continue;
+    const plan = attendance.manufacturingData;
+    if (!plan || plan.planStatus !== 'Liberado pelo responsável') continue;
+    const materials = plan.materialRequirements || plan.materials || [];
+    if (materials.length === 0) continue;
+    const versionMatch = (plan.version || 'v1.0').match(/[\d.]+/);
+    const planRevisionNumber = versionMatch ? Math.round(parseFloat(versionMatch[0]) * 10) : 10;
+    const planId = plan.id || `mfg-${attendance.id}`;
+    const alreadySent = (attendance.purchaseRequests || []).some(
+      (pr) => pr.materialsListId === planId && pr.materialsListRevision === planRevisionNumber
+    );
+    if (alreadySent) continue;
+
+    const result = createPurchaseRequestForManufacturingProject(store, attendance, {
+      sourcingNotes: 'Enviado automaticamente ao liberar o plano técnico de fabricação.',
+      actor: plan.planLiberatedByName || 'Tapeceiro Técnico',
+    });
+    if (result.ok) {
+      plan.purchasingHandoffStatus = 'Encaminhado para Compras';
+      plan.purchasingHandoffAt = now;
+      logs.push(`${attendance.attendanceNumber}: pedido de compra ${result.purchaseRequest.id} (fabricação) enviado automaticamente para Ana.`);
     }
   }
 
@@ -8824,7 +8945,6 @@ Sua tarefa agora é só montar o plano de corte técnico (tecidos e espumas) de 
       plan.planLiberatedAt = now;
       plan.version = bumpPlanVersion(plan.version);
       plan.cuttingPlanStatus = 'Pendente de mapa visual';
-      plan.financialHandoffStatus = 'Aguardando integração financeira';
       attendance.manufacturingData = plan;
       attendance.updatedAt = now;
       attendance.auditHistory.unshift({
@@ -8835,6 +8955,29 @@ Sua tarefa agora é só montar o plano de corte técnico (tecidos e espumas) de 
         action: 'Plano técnico liberado para execução',
         details: `Revisão ${plan.version} liberada por ${reviewerName.trim()}.`,
       });
+
+      // Só para Fabricação Nova: a liberação JÁ é a aprovação humana genuína que
+      // faltava (checou pendência de medida/quantidade acima) — envia o pedido de
+      // compra pra Ana automaticamente, substituindo o antigo financialHandoffStatus
+      // que só ficava escrito "Aguardando integração financeira" sem nunca integrar
+      // nada de verdade. Reforma NÃO passa por aqui: já tem seu próprio caminho
+      // automático via Pedro + "Lista aprovada", testado nesta sessão — fazer os
+      // dois mandaria duas cotações para o mesmo pedido.
+      if (attendance.orderType === 'Fabricação') {
+        const purchaseResult = createPurchaseRequestForManufacturingProject(store, attendance, {
+          sourcingNotes: 'Enviado automaticamente ao liberar o plano técnico de fabricação.',
+          actor: reviewerName.trim(),
+        });
+        if (purchaseResult.ok) {
+          plan.purchasingHandoffStatus = 'Encaminhado para Compras';
+          plan.purchasingHandoffAt = now;
+        } else {
+          plan.financialHandoffStatus = 'Aguardando integração financeira';
+        }
+      } else {
+        plan.financialHandoffStatus = 'Aguardando integração financeira';
+      }
+
       saveStore(store);
       broadcastRealtimeEvent({
         type: 'attendance:updated',
