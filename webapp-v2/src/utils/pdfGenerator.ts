@@ -32,6 +32,7 @@ import {
   formatCurrencyBRL,
   formatMissingText,
   findBestCatalogMatch,
+  formatQuantity,
 } from './calculations';
 
 // Dados legais da empresa (CCMEI), usados no cabeçalho dos documentos oficiais
@@ -1465,7 +1466,7 @@ export function generateMissingMaterialsPdf(
             const catalogMatch = findBestCatalogMatch(name, materialsCatalog);
             return [
               { content: `${name}${item.specification ? `\n${item.specification}` : ''}` },
-              `${toBuy}`,
+              formatQuantity(toBuy),
               item.unit || item.consumptionUnit || 'un',
               catalogMatch ? `${catalogMatch.name}\n${catalogMatch.supplier || 'sem fornecedor cadastrado'}` : 'Não cadastrado no catálogo',
               catalogMatch ? formatCurrencyBRL(catalogMatch.unitCostCents) : '—',

@@ -39,7 +39,7 @@ import {
   PhotoCategory,
   DepartmentId,
 } from '../types';
-import { formatCurrencyBRL, findBestCatalogMatch } from '../utils/calculations';
+import { formatCurrencyBRL, findBestCatalogMatch, formatQuantity } from '../utils/calculations';
 import { generateMissingMaterialsPdf } from '../utils/pdfGenerator';
 import { ResilientImage, PhotoLightboxModal } from './ResilientImage';
 import { CameraModal } from './CameraModal';
@@ -1478,8 +1478,8 @@ export const ManufacturingWorkspace: React.FC<ManufacturingWorkspaceProps> = ({
                             {c.dimensionsCm?.length || '-'} x {c.dimensionsCm?.width || '-'} x {c.dimensionsCm?.thickness || '-'} cm
                           </td>
                           <td className="p-2.5 text-[#6B6257]">{c.specification}</td>
-                          <td className="p-2.5 text-center font-bold">{c.quantityPerUnit}</td>
-                          <td className="p-2.5 text-center font-bold text-[#9A7138]">{c.totalQuantity}</td>
+                          <td className="p-2.5 text-center font-bold">{formatQuantity(c.quantityPerUnit)}</td>
+                          <td className="p-2.5 text-center font-bold text-[#9A7138]">{formatQuantity(c.totalQuantity)}</td>
                           <td className="p-2.5">{renderSourceBadge(c.source)}</td>
                           <td className="p-2.5 text-right">
                             <button
@@ -1556,10 +1556,10 @@ export const ManufacturingWorkspace: React.FC<ManufacturingWorkspaceProps> = ({
                             {m.usableWidthMeters ? `${m.usableWidthMeters}m útil` : 'N/A'} · +{m.justifiedLossPercent || 10}% perda
                           </td>
                           <td className="p-2.5 text-center">
-                            {m.requiredPerProduct} {m.consumptionUnit}
+                            {formatQuantity(m.requiredPerProduct)} {m.consumptionUnit}
                           </td>
                           <td className="p-2.5 text-center font-bold">
-                            {m.totalRequired} {m.consumptionUnit}
+                            {formatQuantity(m.totalRequired)} {m.consumptionUnit}
                           </td>
                           <td className="p-2.5 text-center">
                             <span className={`px-2 py-0.5 rounded text-[11px] font-bold ${
@@ -1567,7 +1567,7 @@ export const ManufacturingWorkspace: React.FC<ManufacturingWorkspaceProps> = ({
                                 ? 'bg-emerald-100 text-emerald-800'
                                 : 'bg-amber-100 text-amber-900'
                             }`}>
-                              {m.availableStock ?? 0} {m.consumptionUnit}
+                              {formatQuantity(m.availableStock ?? 0)} {m.consumptionUnit}
                             </span>
                           </td>
                           <td className="p-2.5 text-center">
@@ -1576,7 +1576,7 @@ export const ManufacturingWorkspace: React.FC<ManufacturingWorkspaceProps> = ({
                                 ? 'bg-red-100 text-red-900 font-mono'
                                 : 'bg-emerald-100 text-emerald-900'
                             }`}>
-                              {(m.toPurchaseQuantity ?? 0) > 0 ? `${m.toPurchaseQuantity} ${m.consumptionUnit}` : 'OK'}
+                              {(m.toPurchaseQuantity ?? 0) > 0 ? `${formatQuantity(m.toPurchaseQuantity)} ${m.consumptionUnit}` : 'OK'}
                             </span>
                           </td>
                           <td className="p-2.5 text-right">

@@ -1,5 +1,16 @@
 import { BudgetData, BudgetLineCategory, BudgetLineItem, MaterialCatalogItem } from '../types';
 
+// Formata uma quantidade calculada (metros, m², unidades) pra exibição,
+// evitando o ruído de ponto flutuante do JavaScript (ex.: 4.2 * 3 vira
+// 12.600000000000001, não 12.6) — arredonda pra no máximo 3 casas decimais e
+// nunca mostra zeros à direita. Só muda a EXIBIÇÃO; o valor armazenado/usado
+// em outros cálculos continua o mesmo.
+export function formatQuantity(value: number | null | undefined): string {
+  if (value == null || Number.isNaN(value)) return '0';
+  const rounded = Math.round(value * 1000) / 1000;
+  return rounded.toString();
+}
+
 // Palavras curtas/comuns demais pra servirem de indício de que dois nomes de
 // material são o mesmo item (ex: "de", "com", "ou") — ignoradas na comparação.
 const MATERIAL_NAME_STOPWORDS = new Set([
