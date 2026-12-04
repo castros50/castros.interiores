@@ -23,7 +23,7 @@ import {
   MaterialCatalogItem,
   WorkshopSettings,
 } from '../types';
-import { formatCurrencyBRL } from '../utils/calculations';
+import { formatCurrencyBRL, findBestCatalogMatch } from '../utils/calculations';
 import { AgentPortrait } from './AgentPortrait';
 import { generateClientReportPdf, generateInternalReportPdf } from '../utils/pdfGenerator';
 import { OrderNegotiationPanel } from './OrderNegotiationPanel';
@@ -43,7 +43,7 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
   onUpdateOrder,
   onRequestHandoff,
 }) => {
-  const [activeTab, setActiveTab] = useState<'formacao' | 'transacoes' | 'fluxo' | 'itemizado'>('formacao');
+  const [activeTab, setActiveTab] = useState<'formacao' | 'transacoes' | 'fluxo' | 'itemizado' | 'compras'>('formacao');
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
 
@@ -152,6 +152,43 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
       setItemizedError(err instanceof Error ? err.message : 'Erro de comunicação ao montar orçamento itemizado.');
     } finally {
       setIsSavingItemized(false);
+    }
+  };
+
+  // Aprovação financeira da compra cotada pela Ana — ação humana genuína (nunca
+  // automática, mesmo com o resto do fluxo rodando sozinho): exige nome de quem
+  // aprova antes de liberar a compra e encaminhar o atendimento para a Helena.
+  const [approvingRequestId, setApprovingRequestId] = useState<string | null>(null);
+  const [approverName, setApproverName] = useState(settings.responsibleDefaultName || '');
+  const [approvalNotes, setApprovalNotes] = useState('');
+  const [isApprovingPurchase, setIsApprovingPurchase] = useState(false);
+  const [approvalError, setApprovalError] = useState<string | null>(null);
+
+  const handleApprovePurchase = async (requestId: string) => {
+    if (!approverName.trim()) {
+      setApprovalError('Informe seu nome antes de aprovar a compra.');
+      return;
+    }
+    setIsApprovingPurchase(true);
+    setApprovalError(null);
+    try {
+      const res = await fetch(`/api/attendances/${order.id}/purchase-requests/${requestId}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approvedBy: approverName.trim(), notes: approvalNotes.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.attendance) {
+        setApprovalError(data.error || 'Erro ao aprovar a compra.');
+        return;
+      }
+      onUpdateOrder(data.attendance);
+      setApprovingRequestId(null);
+      setApprovalNotes('');
+    } catch (err) {
+      setApprovalError(err instanceof Error ? err.message : 'Erro de comunicação ao aprovar a compra.');
+    } finally {
+      setIsApprovingPurchase(false);
     }
   };
 
@@ -311,6 +348,12 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
           { id: 'transacoes', label: `2. Lançamentos & Parcelas (${fin.transactions.length})` },
           { id: 'fluxo', label: '3. Fluxo de Caixa: Previsto vs Realizado' },
           { id: 'itemizado', label: '4. Orçamento Itemizado & Negociação' },
+          {
+            id: 'compras',
+            label: `5. Compras de Materiais (Ana) (${
+              (order.purchaseRequests || []).filter((pr) => pr.status === 'cotado').length
+            })`,
+          },
         ].map((t) => (
           <button
             key={t.id}
@@ -895,6 +938,147 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
               <div className="space-y-2">
                 <h4 className="font-bold text-xs uppercase tracking-wider text-[#181512]">Negociação e Pagamento</h4>
                 <OrderNegotiationPanel order={order} settings={settings} defaultOperatorName={settings.responsibleDefaultName} onUpdateOrder={onUpdateOrder} />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ABA 5: COMPRAS DE MATERIAIS COTADAS PELA ANA — chegam aqui depois que Ana
+            devolve a cotação (ver POST .../purchase-requests/:id/quote). Aprovar é uma
+            decisão financeira humana genuína: nunca acontece sozinha, mesmo com o resto
+            do fluxo (Carla→Pedro→Ana) rodando automaticamente. */}
+        {activeTab === 'compras' && (
+          <div className="space-y-4">
+            <p className="text-xs text-[#6B6257]">
+              Pedidos de compra que a Ana já cotou, aguardando sua aprovação financeira. Depois de aprovado, o
+              atendimento segue para a Helena acompanhar a execução.
+            </p>
+            {(order.purchaseRequests || []).length === 0 ? (
+              <p className="text-xs text-[#6B6257] italic">Nenhum pedido de compra chegou da Ana ainda.</p>
+            ) : (
+              <div className="space-y-3">
+                {[...(order.purchaseRequests || [])]
+                  .filter((pr) => pr.status === 'cotado' || pr.status === 'aprovado')
+                  .reverse()
+                  .map((pr) => (
+                    <div key={pr.id} className="p-4 rounded-xl border border-[#E5DEC9] bg-[#FAF8F5] space-y-3">
+                      <div className="flex items-center justify-between flex-wrap gap-2">
+                        <span className="font-mono text-xs text-[#57534E]">{pr.id}</span>
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                            pr.status === 'aprovado' ? 'bg-emerald-100 text-emerald-900' : 'bg-amber-100 text-amber-900'
+                          }`}
+                        >
+                          {pr.status === 'aprovado' ? 'Compra Aprovada' : 'Aguardando Aprovação'}
+                        </span>
+                      </div>
+
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse text-[11px]">
+                          <thead>
+                            <tr className="text-[#57534E] border-b border-[#E5DEC9]">
+                              <th className="py-1.5 pr-2">Componente / Material</th>
+                              <th className="py-1.5 pr-2">Referência no catálogo</th>
+                              <th className="py-1.5 pr-2 text-right">Cotado (Ana)</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#EFECE6]">
+                            {pr.items.map((item) => {
+                              const catalogMatch = findBestCatalogMatch(item.materialName, materialsCatalog);
+                              const lineCostCents = pr.quote?.lineCostsCents?.[item.component];
+                              return (
+                                <tr key={item.component}>
+                                  <td className="py-1.5 pr-2 text-[#181512]">
+                                    {item.component} — {item.materialName}
+                                  </td>
+                                  <td className="py-1.5 pr-2">
+                                    {catalogMatch ? (
+                                      <span className="text-[#44403C]">
+                                        {catalogMatch.name} ({catalogMatch.supplier})
+                                      </span>
+                                    ) : (
+                                      <span className="text-amber-700">Pendência de cadastro — não encontrado no catálogo</span>
+                                    )}
+                                  </td>
+                                  <td className="py-1.5 pr-2 text-right font-mono">
+                                    {lineCostCents != null ? formatCurrencyBRL(lineCostCents) : '—'}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      <div className="flex items-center justify-between pt-1 border-t border-[#E5DEC9]">
+                        <span className="text-xs text-[#44403C]">
+                          Total cotado por {pr.quote?.quotedBy} em{' '}
+                          {pr.quote ? new Date(pr.quote.quotedAt).toLocaleString('pt-BR') : '—'}
+                        </span>
+                        <span className="text-sm font-bold font-mono text-[#181512]">
+                          {formatCurrencyBRL(pr.quote?.totalCostCents)}
+                        </span>
+                      </div>
+
+                      {pr.status === 'aprovado' && pr.financialApproval && (
+                        <p className="text-[11px] text-emerald-800">
+                          Aprovado por {pr.financialApproval.approvedBy} em{' '}
+                          {new Date(pr.financialApproval.approvedAt).toLocaleString('pt-BR')}
+                          {pr.financialApproval.notes ? ` — "${pr.financialApproval.notes}"` : ''}
+                        </p>
+                      )}
+
+                      {pr.status === 'cotado' && (
+                        <>
+                          {approvingRequestId === pr.id ? (
+                            <div className="p-3 rounded-lg bg-white border border-[#D6CFC5] space-y-2">
+                              <input
+                                type="text"
+                                value={approverName}
+                                onChange={(e) => setApproverName(e.target.value)}
+                                placeholder="Seu nome (obrigatório)"
+                                className="w-full p-2 rounded-lg border border-[#D6CFC5] text-xs"
+                              />
+                              <textarea
+                                value={approvalNotes}
+                                onChange={(e) => setApprovalNotes(e.target.value)}
+                                placeholder="Observações (opcional)"
+                                rows={2}
+                                className="w-full p-2 rounded-lg border border-[#D6CFC5] text-xs"
+                              />
+                              {approvalError && <p className="text-xs text-red-700">{approvalError}</p>}
+                              <div className="flex gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setApprovingRequestId(null)}
+                                  className="px-3 py-1.5 rounded-lg border border-[#D6CFC5] text-[#57534E] text-[11px] font-medium"
+                                >
+                                  Cancelar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleApprovePurchase(pr.id)}
+                                  disabled={isApprovingPurchase}
+                                  className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-[11px] font-semibold"
+                                >
+                                  {isApprovingPurchase ? 'Aprovando...' : 'Confirmar Aprovação'}
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setApprovingRequestId(pr.id)}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[11px] font-semibold flex items-center gap-1.5"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Aprovar Compra
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  ))}
               </div>
             )}
           </div>

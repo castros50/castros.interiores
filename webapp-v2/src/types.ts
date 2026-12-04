@@ -1269,12 +1269,19 @@ export interface PurchaseRequestPackage {
   visualBoardPending: true;
   pendingQuantities: string[];
   sourcingNotes: string;
-  status: 'aguardando_cotacao' | 'cotado' | 'cancelado';
+  status: 'aguardando_cotacao' | 'cotado' | 'aprovado' | 'cancelado';
   quote?: {
     quotedAt: string;
     quotedBy: string;
     totalCostCents: number;
     lineCostsCents: Record<string, number>;
+    notes?: string;
+  };
+  // Aprovação financeira genuína da Mila — nunca automática, mesmo quando o resto
+  // do fluxo avança sozinho (compra/pagamento sempre exige confirmação humana).
+  financialApproval?: {
+    approvedAt: string;
+    approvedBy: string;
     notes?: string;
   };
 }
@@ -1359,7 +1366,12 @@ export type BackgroundTaskType =
   | 'enviar_resposta_whatsapp'
   | 'responder_whatsapp_com_ia'
   | 'verificar_integracao'
-  | 'iniciar_campanha_paga';
+  | 'iniciar_campanha_paga'
+  // Roda a avaliação de reaproveitamento com IA (Pedro) sozinha, disparada pela
+  // varredura automática de fluxo quando reviewCompleted já foi confirmado e há
+  // foto salva — nunca por clique humano direto (esse caminho continua existindo
+  // em paralelo via /api/ai/analyze-reuse).
+  | 'rodar_avaliacao_reaproveitamento';
 
 export type BackgroundTaskStatus =
   | 'aguardando_aprovacao'

@@ -87,6 +87,21 @@ const formatFortalezaDateTime = (iso?: string): string => {
   }
 };
 
+// "Há quanto tempo" sem mudança de mesa/status — usa updatedAt, que já existe em
+// todo AttendanceRecord. Não precisa de campo novo: só torna visível o que já
+// está salvo, pra Helena identificar rápido onde um pedido está parado.
+const formatTimeSinceUpdate = (iso?: string): string => {
+  if (!iso) return '—';
+  const diffMs = Date.now() - new Date(iso).getTime();
+  if (Number.isNaN(diffMs) || diffMs < 0) return '—';
+  const diffMinutes = Math.floor(diffMs / 60000);
+  if (diffMinutes < 60) return `há ${diffMinutes} min`;
+  const diffHours = Math.floor(diffMinutes / 60);
+  if (diffHours < 24) return `há ${diffHours}h`;
+  const diffDays = Math.floor(diffHours / 24);
+  return `há ${diffDays} dia(s)`;
+};
+
 const isTodayInFortaleza = (iso?: string): boolean => {
   if (!iso) return false;
   try {
@@ -732,6 +747,7 @@ export const SupervisorDesk: React.FC<SupervisorDeskProps> = ({
                     <th className="py-2.5 px-3">Tipo</th>
                     <th className="py-2.5 px-3">Mesa Atual</th>
                     <th className="py-2.5 px-3">Status</th>
+                    <th className="py-2.5 px-3">Pendência / Próxima Etapa</th>
                     <th className="py-2.5 px-3 text-right">Ações</th>
                   </tr>
                 </thead>
@@ -772,6 +788,25 @@ export const SupervisorDesk: React.FC<SupervisorDeskProps> = ({
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-stone-100 text-stone-800">
                             {(ord.deskStatus || ord.status).replace(/_/g, ' ')}
                           </span>
+                          <span className="text-[10px] text-[#6B6257] block mt-0.5">
+                            {formatTimeSinceUpdate(ord.updatedAt)} sem mudança
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 max-w-xs">
+                          {ord.handoffHistory?.[0] ? (
+                            <>
+                              <p className="text-[11px] text-[#181512]">
+                                {ord.handoffHistory[0].nextActionExpected || ord.handoffHistory[0].expectedNextAction || '—'}
+                              </p>
+                              {(ord.handoffHistory[0].pendingItems?.length || 0) > 0 && (
+                                <p className="text-[10px] text-amber-700 mt-0.5">
+                                  Pendente: {ord.handoffHistory[0].pendingItems.join(' • ')}
+                                </p>
+                              )}
+                            </>
+                          ) : (
+                            <span className="text-[11px] text-[#6B6257] italic">Sem histórico de transferência ainda</span>
+                          )}
                         </td>
                         <td className="py-2.5 px-3 text-right">
                           <div className="flex items-center justify-end gap-1.5">

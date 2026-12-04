@@ -423,6 +423,121 @@ function createOrderHandoff(
   return { handoff: entry, alreadyTransferred: false };
 }
 
+// Checagem REAL (nunca confiando só no autorrelato da IA do WhatsApp) de que um
+// atendimento já tem o mínimo de dado obrigatório pra sair da mesa da Carla —
+// usada tanto pelo case 'responder_whatsapp_com_ia' quanto pela varredura
+// periódica em processDueBackgroundTasks, que pega atendimentos criados
+// manualmente (sem conversa de WhatsApp) e qualquer caso em que a tarefa de IA
+// não tenha disparado o handoff na hora certa. "Obrigatório" aqui é
+// propositalmente enxuto: só o que o Pedro/Lucas precisam pra COMEÇAR a
+// trabalhar, não tudo que a avaliação completa vai precisar depois.
+function isAttendanceReadyForTechnicalHandoff(attendance: AttendanceRecord): {
+  ready: boolean;
+  missingFields: string[];
+} {
+  const missingFields: string[] = [];
+  const hasFurnitureType = Boolean(attendance.furnitureType && attendance.furnitureType !== 'A definir');
+  if (!hasFurnitureType) missingFields.push('tipo de móvel');
+  const hasDesiredService = Boolean(attendance.desiredService?.trim());
+  if (!hasDesiredService) missingFields.push('serviço desejado');
+  const hasMeasurements = Boolean(
+    attendance.approxMeasurements && attendance.approxMeasurements !== 'A definir'
+  );
+  const hasSavedPhoto = (attendance.photos || []).some((p) => p.uploadStatus === 'saved');
+  if (!hasMeasurements && !hasSavedPhoto) missingFields.push('medidas aproximadas ou ao menos uma foto');
+
+  if (attendance.requestType === 'fabricacao_nova') {
+    const hasLocation = Boolean(attendance.city?.trim() || attendance.neighborhood?.trim());
+    if (!hasLocation) missingFields.push('cidade/bairro');
+  }
+
+  return { ready: missingFields.length === 0, missingFields };
+}
+
+// Monta e envia o PurchaseRequestPackage da última lista de materiais pra Ana —
+// extraído de POST /api/attendances/:id/purchase-requests pra ser chamado tanto
+// pelo clique humano (rota) quanto automaticamente pela varredura em
+// processDueBackgroundTasks assim que a lista é marcada "Lista aprovada" pelo
+// responsável. Não chama saveStore/broadcastRealtimeEvent — quem chamar decide
+// quando persistir.
+function createPurchaseRequestForLatestMaterialsList(
+  store: PersistentStore,
+  attendance: AttendanceRecord,
+  params: { sourcingNotes: string; actor: string }
+):
+  | { ok: true; purchaseRequest: PurchaseRequestPackage; handoff: OrderHandoffEntry; alreadyTransferred: boolean }
+  | { ok: false; errorMessage: string } {
+  const existingLists = attendance.materialsLists || [];
+  const latestList = existingLists[existingLists.length - 1];
+  if (!latestList || latestList.items.length === 0) {
+    return {
+      ok: false,
+      errorMessage:
+        'Nenhuma lista de materiais preparada ainda. Prepare a lista de materiais antes de enviar o pedido de compra.',
+    };
+  }
+
+  const now = new Date().toISOString();
+  const pendingQuantities = latestList.items
+    .filter((it) => it.quantityStatus !== 'Confirmada')
+    .map((it) => `${it.component} (${it.materialName}): ${it.quantityStatus}`);
+
+  const purchaseRequest: PurchaseRequestPackage = {
+    id: `pr-${Date.now()}`,
+    createdAt: now,
+    createdBy: params.actor,
+    attendanceId: attendance.id,
+    attendanceNumber: attendance.attendanceNumber,
+    clientName: attendance.clientName,
+    furnitureType: attendance.furnitureType,
+    proposalTier: latestList.proposalTier,
+    materialsListId: latestList.id,
+    materialsListRevision: latestList.revision,
+    items: latestList.items.map((it) => ({
+      component: it.component,
+      materialName: it.materialName,
+      specification: it.specification,
+      unit: it.purchaseUnit || it.unit,
+      purchaseQuantity: it.purchaseQuantity,
+      quantityStatus: it.quantityStatus,
+    })),
+    technicalSummarySnapshot: {
+      conclusion: attendance.opinion.conclusion,
+      structureStateSummary: attendance.opinion.structureStateSummary,
+      damageExtentSummary: attendance.opinion.damageExtentSummary,
+      reasons: attendance.opinion.reasons,
+    },
+    visualReferencePhotoIds: attendance.photos.map((p) => p.id),
+    visualBoardPending: true,
+    pendingQuantities,
+    sourcingNotes: params.sourcingNotes,
+    status: 'aguardando_cotacao',
+  };
+
+  attendance.purchaseRequests = [...(attendance.purchaseRequests || []), purchaseRequest];
+
+  const { handoff, alreadyTransferred } = createOrderHandoff(store, attendance, {
+    fromDesk: 'pedro_avaliacao',
+    toDesk: 'ana_compras',
+    reason: `Pedido de compra ${purchaseRequest.id} para a lista de materiais ${latestList.listCode}.`,
+    completedSummary: `Lista de materiais ${latestList.listCode} (rev. ${latestList.revision}) preparada com ${latestList.items.length} item(ns).`,
+    pendingItems: pendingQuantities,
+    nextActionExpected: 'Cotar os itens do pedido de compra e devolver o preço total/catálogo à Mila.',
+  });
+
+  attendance.auditHistory.unshift({
+    id: `log-${Date.now()}`,
+    timestamp: now,
+    actor: params.actor,
+    stage: 'Pedido de Compra',
+    action: 'Pedido de compra enviado para Ana (Compras & Suprimentos)',
+    details: `Pedido ${purchaseRequest.id} com ${purchaseRequest.items.length} item(ns) da lista ${latestList.listCode}.`,
+  });
+  attendance.updatedAt = now;
+
+  return { ok: true, purchaseRequest, handoff, alreadyTransferred };
+}
+
 const DEFAULT_MATERIALS: MaterialCatalogItem[] = [
   // 1. ESPUMAS
   {
@@ -3827,23 +3942,29 @@ async function executeBackgroundTask(
         attendance.notes = `${attendance.notes ? attendance.notes + '\n' : ''}[${now}] Repassado como lead de venda pro Juliano (produto pronto): ${coerced.handoffSummary || 'ver conversa do WhatsApp'}.`;
       }
 
-      // 3. Encaminha sozinha pra mesa técnica quando a triagem está completa —
-      //    só reatribui mesa/status (createOrderHandoff), nunca compromisso
-      //    financeiro algum.
+      // 3. Encaminha sozinha pra mesa técnica quando a triagem está completa — mas
+      //    a decisão de "está completa" NUNCA confia só no readyForHandoff
+      //    autorreportado pela IA (ela pode errar, e já teve caso real de travar
+      //    perguntando a mesma coisa). O gate de verdade é a checagem de campos
+      //    reais abaixo; readyForHandoff da IA só evita adiantar a transferência
+      //    no meio de uma pergunta ainda em aberto.
       if (
         coerced.readyForHandoff &&
         (coerced.requestTypeDetected === 'reforma' || coerced.requestTypeDetected === 'fabricacao_nova') &&
         attendance.currentDesk === 'carla_atendimento'
       ) {
-        const toDesk: DepartmentId = coerced.requestTypeDetected === 'fabricacao_nova' ? 'lucas_projetos' : 'pedro_avaliacao';
-        createOrderHandoff(store, attendance, {
-          fromDesk: 'carla_atendimento',
-          toDesk,
-          reason: 'Encaminhamento automático pela Carla (IA) após coleta inicial via WhatsApp',
-          completedSummary: coerced.handoffSummary || 'Triagem inicial concluída via WhatsApp.',
-          pendingItems: coerced.pendingItemsForHandoff,
-          nextActionExpected: toDesk === 'lucas_projetos' ? 'Elaborar projeto de fabricação nova.' : 'Avaliação técnica da peça para reforma.',
-        });
+        const { ready } = isAttendanceReadyForTechnicalHandoff(attendance);
+        if (ready) {
+          const toDesk: DepartmentId = coerced.requestTypeDetected === 'fabricacao_nova' ? 'lucas_projetos' : 'pedro_avaliacao';
+          createOrderHandoff(store, attendance, {
+            fromDesk: 'carla_atendimento',
+            toDesk,
+            reason: 'Encaminhamento automático pela Carla (IA) após coleta inicial via WhatsApp',
+            completedSummary: coerced.handoffSummary || 'Triagem inicial concluída via WhatsApp.',
+            pendingItems: coerced.pendingItemsForHandoff,
+            nextActionExpected: toDesk === 'lucas_projetos' ? 'Elaborar projeto de fabricação nova.' : 'Avaliação técnica da peça para reforma.',
+          });
+        }
       }
 
       // 4. Reclamação detectada: Carla para de responder sozinha nesta conversa
@@ -3974,9 +4095,118 @@ async function executeBackgroundTask(
       proposal.integrationNote = result.note || 'Campanha criada com sucesso na Meta, em modo pausado.';
       return proposal.integrationNote;
     }
+    case 'rodar_avaliacao_reaproveitamento': {
+      const attendanceId = task.payload?.attendanceId as string | undefined;
+      const attendance = attendanceId ? store.attendances.find((a) => a.id === attendanceId) : undefined;
+      if (!attendance) {
+        throw new Error('Atendimento não encontrado — pode ter sido removido.');
+      }
+      const result = await runReuseAnalysisForAttendance(store, attendance);
+      if (!result.ok) {
+        throw new Error(result.errorMessage);
+      }
+      return `Avaliação de reaproveitamento gerada automaticamente (modelo ${result.modelName}).`;
+    }
     default:
       throw new Error(`Tipo de tarefa desconhecido: ${task.type}`);
   }
+}
+
+// Varredura automática do fluxo de reforma — roda a cada chamada de
+// /api/tasks/process-due (Cloud Scheduler, a cada minuto), portanto 100% no
+// servidor, nunca dependente de alguém manter uma tela aberta. Cobre três elos
+// que antes exigiam clique humano puramente mecânico (sem decisão de negócio
+// nova): Carla→Pedro/Lucas, rodar a avaliação de reaproveitamento do Pedro, e
+// enviar a lista aprovada pra Ana. As aprovações humanas genuínas (revisão do
+// responsável, "Lista Aprovada", cotação da Ana, aprovação da Mila) continuam
+// exigindo a ação humana de sempre — esta função só EXECUTA o que a aprovação
+// já liberou, nunca substitui a decisão em si.
+function autoAdvanceAttendances(store: PersistentStore): string[] {
+  const logs: string[] = [];
+  const now = new Date().toISOString();
+
+  // 1. Carla → Pedro/Lucas, validado por campos reais (não pelo autorrelato da
+  //    IA, que só se aplica no caminho do WhatsApp). Cobre também atendimentos
+  //    criados manualmente, que antes só saíam da Carla pelo botão "Transferir".
+  for (const attendance of store.attendances) {
+    if (attendance.currentDesk !== 'carla_atendimento') continue;
+    if (attendance.requestType !== 'reforma' && attendance.requestType !== 'fabricacao_nova') continue;
+    const { ready } = isAttendanceReadyForTechnicalHandoff(attendance);
+    if (!ready) continue;
+
+    const toDesk: DepartmentId = attendance.requestType === 'fabricacao_nova' ? 'lucas_projetos' : 'pedro_avaliacao';
+    createOrderHandoff(store, attendance, {
+      fromDesk: 'carla_atendimento',
+      toDesk,
+      reason: 'Encaminhamento automático — dados obrigatórios já completos.',
+      completedSummary: 'Triagem inicial concluída.',
+      nextActionExpected: toDesk === 'lucas_projetos' ? 'Elaborar projeto de fabricação nova.' : 'Avaliação técnica da peça para reforma.',
+    });
+    logs.push(`${attendance.attendanceNumber}: Carla → ${toDesk} (dados obrigatórios completos).`);
+  }
+
+  // 2. Roda a avaliação de reaproveitamento do Pedro sozinha quando a revisão do
+  //    responsável (aprovação humana genuína) já foi confirmada e há pelo menos
+  //    uma foto salva — antes só rodava com clique em "Gerar Avaliação...".
+  //    idempotencyKey estável por atendimento evita enfileirar duas vezes
+  //    enquanto uma already está na_fila/executando.
+  for (const attendance of store.attendances) {
+    if (attendance.currentDesk !== 'pedro_avaliacao') continue;
+    if (attendance.orderType === 'Fabricação') continue;
+    if (!attendance.reviewCompleted) continue;
+    if ((attendance.reuseItems || []).length > 0) continue;
+    const hasSavedPhoto = (attendance.photos || []).some((p) => p.uploadStatus === 'saved');
+    if (!hasSavedPhoto) continue;
+
+    // createBackgroundTask só deduplica contra tarefas que AINDA NÃO terminaram em
+    // falha — próprio para o botão humano de "tentar de novo" (paid-ads), mas errado
+    // aqui: sem esta checagem extra, uma falha real (ex.: chave de IA ausente,
+    // encontrado em teste) faria a varredura recriar a MESMA tarefa a cada minuto
+    // pra sempre. Automático tenta UMA vez; se falhar, fica visível como pendência
+    // pro responsável rodar manualmente (botão "Gerar Avaliação..." continua
+    // funcionando, é uma rota separada).
+    const idempotencyKey = `reuse-analysis-${attendance.id}`;
+    const alreadyAttempted = (store.backgroundTasks || []).some((t) => t.idempotencyKey === idempotencyKey);
+    if (alreadyAttempted) continue;
+
+    const task = createBackgroundTask(store, {
+      type: 'rodar_avaliacao_reaproveitamento',
+      agentId: 'pedro_avaliacao',
+      action: `Rodar avaliação de reaproveitamento automática (${attendance.attendanceNumber})`,
+      authorization: 'Revisão do responsável já confirmada — execução automática do passo mecânico.',
+      scheduledFor: now,
+      relatedOrderId: attendance.id,
+      idempotencyKey,
+      payload: { attendanceId: attendance.id },
+    });
+    if (task.status === 'na_fila') {
+      logs.push(`${attendance.attendanceNumber}: avaliação de reaproveitamento enfileirada automaticamente.`);
+    }
+  }
+
+  // 3. Envia a lista de materiais pra Ana sozinho assim que o responsável marca
+  //    "Lista Aprovada" — antes esse checkbox era decorativo (não disparava
+  //    nada) e exigia um segundo clique separado em "Enviar Pedido de Compra".
+  //    Dedup por materialsListId+revision: nunca reenvia a mesma revisão.
+  for (const attendance of store.attendances) {
+    if (attendance.currentDesk !== 'pedro_avaliacao') continue;
+    const latestList = (attendance.materialsLists || [])[(attendance.materialsLists || []).length - 1];
+    if (!latestList || latestList.status !== 'Lista aprovada' || latestList.items.length === 0) continue;
+    const alreadySent = (attendance.purchaseRequests || []).some(
+      (pr) => pr.materialsListId === latestList.id && pr.materialsListRevision === latestList.revision
+    );
+    if (alreadySent) continue;
+
+    const result = createPurchaseRequestForLatestMaterialsList(store, attendance, {
+      sourcingNotes: 'Enviado automaticamente ao aprovar a lista de materiais.',
+      actor: attendance.reviewerName || 'Pedro (Avaliação Técnica)',
+    });
+    if (result.ok) {
+      logs.push(`${attendance.attendanceNumber}: pedido de compra ${result.purchaseRequest.id} enviado automaticamente para Ana.`);
+    }
+  }
+
+  return logs;
 }
 
 // Processa todas as tarefas vencidas ('na_fila' com scheduledFor <= agora). Chamado
@@ -5672,6 +5902,409 @@ REGRAS OBRIGATÓRIAS E INEGOCIÁVEIS:
 5. Use "readNotes" só para transcrever observações/anotações manuscritas relacionadas àquele campo específico — nunca para adicionar interpretação sua.
 6. Se o documento inteiro estiver ilegível, corrompido, ou não for reconhecível como esta ficha, reporte TODOS os campos como "ausente" e explique a situação em "overallNotes" — nunca invente conteúdo de um documento que não conseguiu processar.
 7. Não avalie nem opine sobre a condição real do móvel — sua única tarefa é transcrever o que está escrito no formulário, nada além disso.`;
+
+// Avaliação de reaproveitamento + propostas + parecer preliminar (Pedro) — extraída
+// da rota /api/ai/analyze-reuse pra ser chamada tanto por um clique humano (rota)
+// quanto automaticamente pela varredura de processDueBackgroundTasks quando a
+// revisão do responsável já foi confirmada e há foto salva (ver
+// isAttendanceReadyForReuseAnalysis). NÃO chama saveStore/broadcastRealtimeEvent —
+// quem chamar decide quando persistir (a rota decide na hora; a varredura decide
+// depois de processar todos os atendimentos elegíveis do lote).
+async function runReuseAnalysisForAttendance(
+  store: PersistentStore,
+  attendance: AttendanceRecord
+): Promise<{ ok: true; modelName: string } | { ok: false; errorMessage: string }> {
+  try {
+    const preferredModel = store.settings.aiModel || 'claude-sonnet-5';
+
+    const parts: Array<
+      | { text: string }
+      | { inlineData: { mimeType: string; data: string } }
+    > = [];
+
+    const savedPhotos = attendance.photos.filter((p) => p.uploadStatus === 'saved');
+    for (const photo of savedPhotos) {
+      const resolved = await resolvePhotoBase64(photo.imageUrl);
+      if (resolved) {
+        parts.push({
+          text: `Foto ${photo.code} (${photo.category}): ${photo.caption || 'Sem legenda'}`,
+        });
+        parts.push({
+          inlineData: {
+            mimeType: resolved.mimeType,
+            data: resolved.data,
+          },
+        });
+      }
+    }
+
+    const activeFindings = attendance.defectFindings.filter(
+      (f) => f.reviewStatus !== 'Descartado'
+    );
+
+    // Catálogo real de espumas e tecidos — sem isso, a IA recomendava densidade de
+    // espuma ou tipo de tecido "no genérico", sem nenhum código/produto real pra
+    // apontar, e a lista de compras final ficava sem especificação concreta.
+    const foamAndFabricCatalogSummary = store.materials
+      .filter((m) => m.rawCategory === 'espumas' || m.rawCategory === 'tecidos_revestimentos')
+      .map((m) => `- ${m.name}${m.specification ? ` (${m.specification})` : ''} [categoria: ${m.rawCategory}]`)
+      .join('\n');
+
+    const promptText = `
+ATENDIMENTO: ${attendance.attendanceNumber} — ${attendance.furnitureType}
+- Cliente: ${attendance.clientName}
+- Tempo de uso: ${attendance.usageTime}
+- Medidas aproximadas: ${attendance.approxMeasurements}
+- Serviço desejado: ${attendance.desiredService}
+- Preferência de tecido e conforto: ${attendance.fabricAndComfortPreference}
+- Configuração/modelo do móvel já identificada (fixo, retrátil, reclinável, etc. — ver origem): ${
+      attendance.furnitureModelIdentification
+        ? `${attendance.furnitureModelIdentification.configuration} (origem: ${attendance.furnitureModelIdentification.origin})`
+        : 'Ainda não identificada — trate mecanismo/retrátil como "Decisão pendente", nunca como presente por padrão.'
+    }
+- Revisão do responsável concluída: ${attendance.reviewCompleted ? 'Sim' : 'Ainda preliminar'}
+- Inspeção interna na oficina realizada: ${attendance.internalInspectionCompleted ? 'Sim' : 'Não'}
+- Dados da inspeção de espuma na oficina: ${JSON.stringify(attendance.foamInspection)}
+
+CATÁLOGO REAL DE ESPUMAS E TECIDOS DISPONÍVEIS (única fonte válida de densidade/produto — nunca invente um código que não esteja aqui; se nada aqui servir, diga "sem opção equivalente no catálogo atual"):
+${foamAndFabricCatalogSummary || '(nenhum item de espuma ou tecido cadastrado no catálogo ainda)'}
+
+DEFEITOS CONSIDERADOS APÓS REVISÃO:
+${activeFindings
+  .map(
+    (f) =>
+      `- [${f.area}] (${f.origin} | Gravidade: ${f.severity} | Status: ${f.reviewStatus}): ${f.defectOrSuspicion} -> Serviço sugerido: ${f.suggestedService}`
+  )
+  .join('\n')}
+
+TAREFA (SEGUNDA AVALIAÇÃO — REAPROVEITAMENTO, PROPOSTAS E PARECER PRELIMINAR):
+1. Gere a tabela de avaliação de reaproveitamento para TODOS os 10 componentes obrigatórios:
+   "Madeira", "Pés", "Ferragens", "Mecanismos", "Molas", "Percintas", "Espumas", "Enchimentos", "Revestimento", "Zíperes e acabamentos".
+   - Classificações permitidas:
+     * "Candidato a reaproveitamento, sujeito à inspeção"
+     * "Recuperável com reparo, sujeito à inspeção"
+     * "Substituição indicada"
+     * "Decisão pendente"
+     * "Não se aplica a este modelo" — use ESTRITAMENTE quando a configuração do móvel já identificada acima (nunca por suposição) deixar claro que o componente não existe nesta peça. Exemplo real: móvel identificado como "sofá fixo" (sem retrátil/reclinável) não tem mecanismo retrátil de verdade — "Mecanismos" deve ser "Não se aplica a este modelo", nunca "Substituição indicada" nem gerar peça de catraca/trilho pra comprar. Se a configuração ainda não foi identificada (ver acima), NUNCA use este valor por suposição — use "Decisão pendente".
+   - Para espumas cobertas, registre obrigatoriamente que a inspeção presencial na oficina é necessária (deformação permanente, retorno após compressão, esfarelamento, odor e umidade). Quando a classificação de "Espumas" for "Substituição indicada" ou "Recuperável com reparo", preencha "recommendedSpecification" com uma densidade/produto REAL do catálogo acima (nunca invente um código) — se a inspeção presencial ainda não ocorreu e não há certeza suficiente pra escolher qual densidade, escreva "densidade a definir na inspeção presencial" em vez de deixar vago ou citar múltiplas densidades como opção.
+   - Para "Revestimento": se o cliente já informou preferência de tecido (ver "Preferência de tecido e conforto" acima), "recommendedSpecification" deve ser EXATAMENTE esse tecido (ou o item mais equivalente do catálogo acima) — nunca ofereça dois ou três tecidos alternativos como se fossem todos pra comprar; uma única peça de reforma compra UM tecido. Se o cliente não tiver preferência definida, escreva "tecido a definir com o cliente" em "recommendedSpecification" em vez de sugerir opções.
+   - NÃO apresente economia em Reais (R$) nem em percentuais (%). Descreva apenas o efeito técnico esperado no custo e onde o reaproveitamento pode gerar retrabalho.
+2. Prepare as 3 propostas de reforma (ESSENCIAL, RECOMENDADA, COMPLETA), marcando se cada proposta é justificável com os dados atuais. Nos arrays de materiais (materialsToKeep/materialsToRecover/materialsToReplace), cite cada componente/decisão UMA única vez (nunca repita o mesmo componente com nomes diferentes) e, pra Revestimento, cite apenas o tecido já definido em "recommendedSpecification" acima — nunca uma lista de alternativas.
+3. Elabore a sugestão de parecer técnico ("Reforma potencialmente vantajosa", "Reforma viável com ressalvas", "Reforma aparentemente pouco vantajosa" ou "Dados insuficientes para concluir"), sem aplicar percentual fixo universal.`;
+
+    parts.push({ text: promptText });
+
+    const customReuseRules = [
+      store.settings.defectAgentCustomInstructions?.trim()
+        ? `METODOLOGIA DE DIAGNÓSTICO POR ÁREA:\n${store.settings.defectAgentCustomInstructions.trim()}`
+        : '',
+      store.settings.reuseAgentCustomInstructions?.trim()
+        ? `DIRETRIZES DO AGENTE DE REAPROVEITAMENTO:\n${store.settings.reuseAgentCustomInstructions.trim()}`
+        : '',
+      store.settings.proposalAgentCustomInstructions?.trim()
+        ? `DIRETRIZES DO AGENTE DE PROPOSTAS E PARECER:\n${store.settings.proposalAgentCustomInstructions.trim()}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const reuseSystemInstruction = customReuseRules
+      ? `${ANALYST_SYSTEM_INSTRUCTION}\n\n${customReuseRules}`
+      : ANALYST_SYSTEM_INSTRUCTION;
+
+    const { response, usedModel: modelName } = await generateContentWithRetryAndFallback({
+      preferredModel,
+      parts,
+      systemInstruction: reuseSystemInstruction,
+      lockKey: `reuse:${attendance.id}`,
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          reuseItems: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                component: { type: Type.STRING },
+                condition: { type: Type.STRING },
+                classification: {
+                  type: Type.STRING,
+                  description:
+                    'Valores aceitos: "Candidato a reaproveitamento, sujeito à inspeção", "Recuperável com reparo, sujeito à inspeção", "Substituição indicada", "Decisão pendente", "Não se aplica a este modelo" (só quando a configuração real já identificada do móvel comprovar que o componente não existe nesta peça — nunca por suposição).',
+                },
+                requiredRecovery: { type: Type.STRING },
+                approvalCriteria: { type: Type.STRING },
+                expectedCostEffect: {
+                  type: Type.STRING,
+                  description:
+                    'Efeito qualitativo esperado no custo (PROIBIDO citar R$ ou percentuais).',
+                },
+                recommendedSpecification: {
+                  type: Type.STRING,
+                  description:
+                    'Só para Espumas (densidade/produto real do catálogo informado, ou "densidade a definir na inspeção presencial") e Revestimento (o tecido já preferido pelo cliente, ou "tecido a definir com o cliente") — nunca invente um código fora do catálogo nem cite mais de uma opção. Deixe vazio para os demais componentes.',
+                },
+              },
+              required: [
+                'component',
+                'condition',
+                'classification',
+                'requiredRecovery',
+                'approvalCriteria',
+                'expectedCostEffect',
+              ],
+            },
+          },
+          materialConsumptionAndReworkAnalysis: {
+            type: Type.STRING,
+            description:
+              'Explicação detalhada de onde há possibilidade de reduzir consumo de material e onde o reaproveitamento pode gerar retrabalho futuro.',
+          },
+          proposals: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                tier: {
+                  type: Type.STRING,
+                  description: 'ESSENCIAL, RECOMENDADA ou COMPLETA',
+                },
+                title: { type: Type.STRING },
+                justifiable: { type: Type.BOOLEAN },
+                justificationNote: { type: Type.STRING },
+                services: { type: Type.ARRAY, items: { type: Type.STRING } },
+                materialsToKeep: { type: Type.ARRAY, items: { type: Type.STRING } },
+                materialsToRecover: { type: Type.ARRAY, items: { type: Type.STRING } },
+                materialsToReplace: { type: Type.ARRAY, items: { type: Type.STRING } },
+                pendingItems: { type: Type.ARRAY, items: { type: Type.STRING } },
+                benefitsAndLimitations: { type: Type.STRING },
+              },
+              required: [
+                'tier',
+                'title',
+                'justifiable',
+                'justificationNote',
+                'services',
+                'materialsToKeep',
+                'materialsToRecover',
+                'materialsToReplace',
+                'pendingItems',
+                'benefitsAndLimitations',
+              ],
+            },
+          },
+          opinionDraft: {
+            type: Type.OBJECT,
+            properties: {
+              structureStateSummary: { type: Type.STRING },
+              damageExtentSummary: { type: Type.STRING },
+              possibleRecoverySummary: { type: Type.STRING },
+              reusableMaterialsSummary: { type: Type.STRING },
+              complexityLevel: {
+                type: Type.STRING,
+                description: 'Baixa, Média, Alta ou A confirmar na oficina',
+              },
+              expectedResultSummary: { type: Type.STRING },
+              conclusion: {
+                type: Type.STRING,
+                description:
+                  'Valores aceitos: "Reforma potencialmente vantajosa", "Reforma viável com ressalvas", "Reforma aparentemente pouco vantajosa", "Dados insuficientes para concluir".',
+              },
+              reasons: { type: Type.STRING },
+              pendingFactors: { type: Type.STRING },
+              whatCouldChangeConclusion: { type: Type.STRING },
+              clientPlainLanguageSummary: { type: Type.STRING },
+              recommendedNextStep: { type: Type.STRING },
+            },
+            required: [
+              'structureStateSummary',
+              'damageExtentSummary',
+              'possibleRecoverySummary',
+              'reusableMaterialsSummary',
+              'complexityLevel',
+              'expectedResultSummary',
+              'conclusion',
+              'reasons',
+              'pendingFactors',
+              'whatCouldChangeConclusion',
+              'clientPlainLanguageSummary',
+              'recommendedNextStep',
+            ],
+          },
+        },
+        required: [
+          'reuseItems',
+          'materialConsumptionAndReworkAnalysis',
+          'proposals',
+          'opinionDraft',
+        ],
+      },
+    });
+
+    const rawText = response.text;
+    if (!rawText) {
+      throw new Error('O modelo de IA retornou uma resposta vazia na avaliação de reaproveitamento.');
+    }
+
+    const parsed = JSON.parse(rawText) as {
+      reuseItems: Array<{
+        component: string;
+        condition: string;
+        classification: string;
+        requiredRecovery: string;
+        approvalCriteria: string;
+        expectedCostEffect: string;
+        recommendedSpecification?: string;
+      }>;
+      materialConsumptionAndReworkAnalysis: string;
+      proposals: ReformProposal[];
+      opinionDraft: Partial<FeasibilityOpinion>;
+    };
+
+    const validClassifications = [
+      'Candidato a reaproveitamento, sujeito à inspeção',
+      'Recuperável com reparo, sujeito à inspeção',
+      'Substituição indicada',
+      'Decisão pendente',
+      'Não se aplica a este modelo',
+    ];
+
+    const reuseMap = new Map<string, ReuseEvaluationItem>();
+    (parsed.reuseItems || []).forEach((item, idx) => {
+      const matchedComp =
+        REUSE_COMPONENTS.find(
+          (c) => c.toLowerCase() === item.component.trim().toLowerCase()
+        ) || REUSE_COMPONENTS[idx % REUSE_COMPONENTS.length];
+      const classification = validClassifications.includes(item.classification)
+        ? (item.classification as ReuseEvaluationItem['classification'])
+        : 'Decisão pendente';
+
+      reuseMap.set(matchedComp, {
+        id: `ru-${Date.now()}-${idx}`,
+        component: matchedComp,
+        condition: item.condition || 'Sujeito à abertura do estofado na oficina.',
+        classification,
+        requiredRecovery: item.requiredRecovery || 'Inspeção presencial na oficina.',
+        approvalCriteria: item.approvalCriteria || 'Ausência de danos estruturais ou fadiga.',
+        expectedCostEffect:
+          item.expectedCostEffect ||
+          'A definir conforme resultado da inspeção técnica presencial.',
+        recommendedSpecification: item.recommendedSpecification?.trim() || undefined,
+      });
+    });
+
+    const completeReuseItems: ReuseEvaluationItem[] = REUSE_COMPONENTS.map((comp, idx) => {
+      const existing = reuseMap.get(comp);
+      if (existing) return existing;
+      return {
+        id: `ru-${Date.now()}-fallback-${idx}`,
+        component: comp,
+        condition:
+          comp === 'Espumas'
+            ? 'Espuma coberta pelo revestimento; inspeção presencial na oficina é obrigatória.'
+            : 'Componente aguarda inspeção presencial na oficina.',
+        classification: 'Decisão pendente',
+        requiredRecovery: 'Verificar estado físico após abertura do móvel na oficina.',
+        approvalCriteria: 'Integridade física, ausência de deformação, odor, umidade ou folgas.',
+        expectedCostEffect: 'Impacto no custo depende de aprovação técnica na bancada.',
+      };
+    });
+
+    const validConclusions = [
+      'Reforma potencialmente vantajosa',
+      'Reforma viável com ressalvas',
+      'Reforma aparentemente pouco vantajosa',
+      'Dados insuficientes para concluir',
+    ];
+
+    const draft = parsed.opinionDraft || {};
+    const conclusion = validConclusions.includes(draft.conclusion || '')
+      ? (draft.conclusion as FeasibilityOpinion['conclusion'])
+      : 'Dados insuficientes para concluir';
+
+    const now = new Date().toISOString();
+    attendance.reuseItems = completeReuseItems;
+    attendance.materialConsumptionAndReworkAnalysis =
+      parsed.materialConsumptionAndReworkAnalysis || '';
+
+    // Trava de aprovação: se a proposta atualmente selecionada já foi aprovada
+    // (decisões por componente confirmadas), a nova análise nunca a sobrescreve
+    // silenciosamente — o array inteiro é arquivado antes da substituição.
+    const approvedProposal = attendance.proposals.find(
+      (p) => p.tier === attendance.selectedProposalTier && p.approved === true
+    );
+    if (approvedProposal && attendance.proposals.length > 0) {
+      attendance.proposalRevisions = [...(attendance.proposalRevisions || []), attendance.proposals];
+      attendance.auditHistory.unshift({
+        id: `log-${Date.now()}`,
+        timestamp: now,
+        actor: 'Sistema',
+        stage: 'Propostas de Reforma',
+        action: 'Propostas anteriores arquivadas antes de nova análise',
+        details: `A proposta ${approvedProposal.tier} já estava aprovada. As propostas anteriores foram preservadas em proposalRevisions antes da nova análise de reaproveitamento.`,
+      });
+    }
+    attendance.proposals = parsed.proposals || [];
+    attendance.opinion = {
+      ...attendance.opinion,
+      isPreliminary: !(
+        attendance.internalInspectionCompleted && attendance.budget.confirmedByResponsible
+      ),
+      structureStateSummary:
+        draft.structureStateSummary || attendance.opinion.structureStateSummary,
+      damageExtentSummary:
+        draft.damageExtentSummary || attendance.opinion.damageExtentSummary,
+      possibleRecoverySummary:
+        draft.possibleRecoverySummary || attendance.opinion.possibleRecoverySummary,
+      reusableMaterialsSummary:
+        draft.reusableMaterialsSummary || attendance.opinion.reusableMaterialsSummary,
+      complexityLevel:
+        draft.complexityLevel === 'Baixa' ||
+        draft.complexityLevel === 'Média' ||
+        draft.complexityLevel === 'Alta'
+          ? draft.complexityLevel
+          : 'A confirmar na oficina',
+      expectedResultSummary:
+        draft.expectedResultSummary || attendance.opinion.expectedResultSummary,
+      conclusion,
+      reasons: draft.reasons || attendance.opinion.reasons,
+      pendingFactors: draft.pendingFactors || attendance.opinion.pendingFactors,
+      whatCouldChangeConclusion:
+        draft.whatCouldChangeConclusion || attendance.opinion.whatCouldChangeConclusion,
+      clientPlainLanguageSummary:
+        draft.clientPlainLanguageSummary || attendance.opinion.clientPlainLanguageSummary,
+      recommendedNextStep:
+        draft.recommendedNextStep || attendance.opinion.recommendedNextStep,
+    };
+
+    attendance.staleness = {
+      ...attendance.staleness,
+      reuseNeedsReview: false,
+      proposalNeedsReview: false,
+      opinionNeedsReview: false,
+    };
+    attendance.auditHistory.unshift({
+      id: `log-${Date.now()}`,
+      timestamp: now,
+      actor: `Agente Analista IA (${modelName})`,
+      stage: 'Reaproveitamento e Propostas',
+      action: 'Segunda avaliação de materiais e propostas gerada',
+      details: 'Avaliação de 10 componentes, 3 propostas de reforma e parecer técnico.',
+    });
+    attendance.updatedAt = now;
+
+    return { ok: true, modelName };
+  } catch (error) {
+    console.error('Erro na avaliação de reaproveitamento:', error);
+    return {
+      ok: false,
+      errorMessage:
+        error instanceof Error
+          ? error.message
+          : 'Erro ao processar avaliação de reaproveitamento com IA.',
+    };
+  }
+}
 
 async function startServer() {
   // Antes de qualquer rota aceitar requisições: se o disco local estiver vazio
@@ -7798,84 +8431,26 @@ Sua tarefa agora é só montar o plano de corte técnico (tecidos e espumas) de 
         });
         return;
       }
-      const existingLists = attendance.materialsLists || [];
-      const latestList = existingLists[existingLists.length - 1];
-      if (!latestList || latestList.items.length === 0) {
-        res.status(400).json({
-          error: 'Nenhuma lista de materiais preparada ainda. Prepare a lista de materiais antes de enviar o pedido de compra.',
-        });
+
+      const result = createPurchaseRequestForLatestMaterialsList(store, attendance, {
+        sourcingNotes: sourcingNotes.trim(),
+        actor: actorName || attendance.reviewerName || 'Pedro (Avaliação Técnica)',
+      });
+      if (!result.ok) {
+        res.status(400).json({ error: result.errorMessage });
         return;
       }
 
-      const now = new Date().toISOString();
-      const actor = actorName || attendance.reviewerName || 'Pedro (Avaliação Técnica)';
-      const pendingQuantities = latestList.items
-        .filter((it) => it.quantityStatus !== 'Confirmada')
-        .map((it) => `${it.component} (${it.materialName}): ${it.quantityStatus}`);
-
-      const purchaseRequest: PurchaseRequestPackage = {
-        id: `pr-${Date.now()}`,
-        createdAt: now,
-        createdBy: actor,
-        attendanceId: attendance.id,
-        attendanceNumber: attendance.attendanceNumber,
-        clientName: attendance.clientName,
-        furnitureType: attendance.furnitureType,
-        proposalTier: latestList.proposalTier,
-        materialsListId: latestList.id,
-        materialsListRevision: latestList.revision,
-        items: latestList.items.map((it) => ({
-          component: it.component,
-          materialName: it.materialName,
-          specification: it.specification,
-          unit: it.purchaseUnit || it.unit,
-          purchaseQuantity: it.purchaseQuantity,
-          quantityStatus: it.quantityStatus,
-        })),
-        technicalSummarySnapshot: {
-          conclusion: attendance.opinion.conclusion,
-          structureStateSummary: attendance.opinion.structureStateSummary,
-          damageExtentSummary: attendance.opinion.damageExtentSummary,
-          reasons: attendance.opinion.reasons,
-        },
-        visualReferencePhotoIds: attendance.photos.map((p) => p.id),
-        visualBoardPending: true,
-        pendingQuantities,
-        sourcingNotes: sourcingNotes.trim(),
-        status: 'aguardando_cotacao',
-      };
-
-      attendance.purchaseRequests = [...(attendance.purchaseRequests || []), purchaseRequest];
-
-      const { handoff, alreadyTransferred } = createOrderHandoff(store, attendance, {
-        fromDesk: 'pedro_avaliacao',
-        toDesk: 'ana_compras',
-        reason: `Pedido de compra ${purchaseRequest.id} para a lista de materiais ${latestList.listCode}.`,
-        completedSummary: `Lista de materiais ${latestList.listCode} (rev. ${latestList.revision}) preparada com ${latestList.items.length} item(ns).`,
-        pendingItems: pendingQuantities,
-        nextActionExpected: 'Cotar os itens do pedido de compra e devolver o preço total ao Pedro.',
-      });
-
-      attendance.auditHistory.unshift({
-        id: `log-${Date.now()}`,
-        timestamp: now,
-        actor,
-        stage: 'Pedido de Compra',
-        action: 'Pedido de compra enviado para Ana (Compras & Suprimentos)',
-        details: `Pedido ${purchaseRequest.id} com ${purchaseRequest.items.length} item(ns) da lista ${latestList.listCode}.`,
-      });
-      attendance.updatedAt = now;
-
       saveStore(store);
-      if (!alreadyTransferred) {
+      if (!result.alreadyTransferred) {
         broadcastRealtimeEvent({
           type: 'attendance:updated',
-          timestamp: now,
+          timestamp: new Date().toISOString(),
           sourceDeviceId: (req.headers['x-device-id'] as string) || undefined,
           attendance,
         });
       }
-      res.json({ ok: true, purchaseRequest, handoff, attendance });
+      res.json({ ok: true, purchaseRequest: result.purchaseRequest, handoff: result.handoff, attendance });
     } catch (err) {
       console.error('Erro ao enviar pedido de compra:', err);
       res.status(500).json({ error: 'Erro ao enviar pedido de compra.' });
@@ -7883,7 +8458,9 @@ Sua tarefa agora é só montar o plano de corte técnico (tecidos e espumas) de 
   });
 
   // Ana devolve a cotação real (consultada do catálogo, nunca estimada aqui) e o pedido
-  // volta para o Pedro, fechando o loop entre avaliação e compras.
+  // segue para a Mila (financeiro/compras) aprovar — ANTES ia pro Pedro, criando um
+  // ciclo onde o atendimento nunca saía de perto do Pedro e a Mila nunca via a
+  // cotação de verdade (bug real encontrado em auditoria desta sessão).
   app.post('/api/attendances/:id/purchase-requests/:requestId/quote', (req, res) => {
     try {
       const store = loadStore();
@@ -7926,10 +8503,10 @@ Sua tarefa agora é só montar o plano de corte técnico (tecidos e espumas) de 
 
       const { handoff, alreadyTransferred } = createOrderHandoff(store, attendance, {
         fromDesk: 'ana_compras',
-        toDesk: 'pedro_avaliacao',
+        toDesk: 'mila_financeiro',
         reason: `Cotação do pedido de compra ${purchaseRequest.id} concluída.`,
         completedSummary: `Pedido ${purchaseRequest.id} cotado em R$ ${(totalCostCents / 100).toFixed(2)}.`,
-        nextActionExpected: 'Conferir a cotação e seguir com a aprovação do orçamento/lista de materiais.',
+        nextActionExpected: 'Conferir os itens cotados contra o catálogo e aprovar a compra.',
       });
 
       attendance.auditHistory.unshift({
@@ -7937,7 +8514,7 @@ Sua tarefa agora é só montar o plano de corte técnico (tecidos e espumas) de 
         timestamp: now,
         actor,
         stage: 'Pedido de Compra',
-        action: 'Cotação devolvida ao Pedro',
+        action: 'Cotação enviada para a Mila (Financeiro & Compras)',
         details: `Pedido ${purchaseRequest.id} cotado em R$ ${(totalCostCents / 100).toFixed(2)}.`,
       });
       attendance.updatedAt = now;
@@ -7955,6 +8532,79 @@ Sua tarefa agora é só montar o plano de corte técnico (tecidos e espumas) de 
     } catch (err) {
       console.error('Erro ao devolver cotação do pedido de compra:', err);
       res.status(500).json({ error: 'Erro ao devolver cotação do pedido de compra.' });
+    }
+  });
+
+  // Mila aprova a compra cotada pela Ana — aprovação financeira humana genuína,
+  // nunca automática (compra/pagamento sempre exige confirmação de quem é
+  // responsável, mesmo com o resto do fluxo rodando sozinho). Só depois disso o
+  // atendimento segue para a Helena acompanhar.
+  app.post('/api/attendances/:id/purchase-requests/:requestId/approve', (req, res) => {
+    try {
+      const store = loadStore();
+      const { id, requestId } = req.params;
+      const { approvedBy, notes } = req.body as { approvedBy?: string; notes?: string };
+
+      const attendance = store.attendances.find((a) => a.id === id);
+      if (!attendance) {
+        res.status(404).json({ error: 'Atendimento não encontrado.' });
+        return;
+      }
+      const purchaseRequest = (attendance.purchaseRequests || []).find((pr) => pr.id === requestId);
+      if (!purchaseRequest) {
+        res.status(404).json({ error: 'Pedido de compra não encontrado.' });
+        return;
+      }
+      if (purchaseRequest.status !== 'cotado') {
+        res.status(400).json({
+          error: `Este pedido está em estado "${purchaseRequest.status}" — só é possível aprovar um pedido já cotado.`,
+        });
+        return;
+      }
+      if (!approvedBy || !approvedBy.trim()) {
+        res.status(400).json({ error: 'É obrigatório identificar quem está aprovando a compra (approvedBy).' });
+        return;
+      }
+
+      const now = new Date().toISOString();
+      purchaseRequest.status = 'aprovado';
+      purchaseRequest.financialApproval = {
+        approvedAt: now,
+        approvedBy: approvedBy.trim(),
+        notes: notes?.trim() || undefined,
+      };
+
+      const { handoff, alreadyTransferred } = createOrderHandoff(store, attendance, {
+        fromDesk: 'mila_financeiro',
+        toDesk: 'supervisora_geral',
+        reason: `Compra do pedido ${purchaseRequest.id} aprovada por ${approvedBy.trim()}.`,
+        completedSummary: `Pedido ${purchaseRequest.id} (R$ ${((purchaseRequest.quote?.totalCostCents || 0) / 100).toFixed(2)}) aprovado para compra.`,
+        nextActionExpected: 'Acompanhar a execução da reforma com materiais já aprovados.',
+      });
+
+      attendance.auditHistory.unshift({
+        id: `log-${Date.now()}`,
+        timestamp: now,
+        actor: approvedBy.trim(),
+        stage: 'Pedido de Compra',
+        action: 'Compra aprovada pela Mila (Financeiro & Compras)',
+        details: `Pedido ${purchaseRequest.id} aprovado${notes ? ` — "${notes.trim()}"` : ''}.`,
+      });
+      attendance.updatedAt = now;
+
+      saveStore(store);
+      if (!alreadyTransferred) {
+        broadcastRealtimeEvent({
+          type: 'attendance:updated',
+          timestamp: now,
+          sourceDeviceId: (req.headers['x-device-id'] as string) || undefined,
+          attendance,
+        });
+      }
+      res.json({ ok: true, purchaseRequest, handoff, attendance });
+    } catch (err) {
+      console.error('Erro ao aprovar pedido de compra:', err);
+      res.status(500).json({ error: 'Erro ao aprovar pedido de compra.' });
     }
   });
 
@@ -8599,389 +9249,17 @@ Para cada área:
         return;
       }
 
-      const preferredModel = store.settings.aiModel || 'claude-sonnet-5';
-
-      const parts: Array<
-        | { text: string }
-        | { inlineData: { mimeType: string; data: string } }
-      > = [];
-
-      const savedPhotos = attendance.photos.filter((p) => p.uploadStatus === 'saved');
-      for (const photo of savedPhotos) {
-        const resolved = await resolvePhotoBase64(photo.imageUrl);
-        if (resolved) {
-          parts.push({
-            text: `Foto ${photo.code} (${photo.category}): ${photo.caption || 'Sem legenda'}`,
-          });
-          parts.push({
-            inlineData: {
-              mimeType: resolved.mimeType,
-              data: resolved.data,
-            },
-          });
-        }
+      const result = await runReuseAnalysisForAttendance(store, attendance);
+      if (!result.ok) {
+        res.status(500).json({ error: result.errorMessage });
+        return;
       }
-
-      const activeFindings = attendance.defectFindings.filter(
-        (f) => f.reviewStatus !== 'Descartado'
-      );
-
-      // Catálogo real de espumas e tecidos — sem isso, a IA recomendava densidade de
-      // espuma ou tipo de tecido "no genérico", sem nenhum código/produto real pra
-      // apontar, e a lista de compras final ficava sem especificação concreta.
-      const foamAndFabricCatalogSummary = store.materials
-        .filter((m) => m.rawCategory === 'espumas' || m.rawCategory === 'tecidos_revestimentos')
-        .map((m) => `- ${m.name}${m.specification ? ` (${m.specification})` : ''} [categoria: ${m.rawCategory}]`)
-        .join('\n');
-
-      const promptText = `
-ATENDIMENTO: ${attendance.attendanceNumber} — ${attendance.furnitureType}
-- Cliente: ${attendance.clientName}
-- Tempo de uso: ${attendance.usageTime}
-- Medidas aproximadas: ${attendance.approxMeasurements}
-- Serviço desejado: ${attendance.desiredService}
-- Preferência de tecido e conforto: ${attendance.fabricAndComfortPreference}
-- Configuração/modelo do móvel já identificada (fixo, retrátil, reclinável, etc. — ver origem): ${
-        attendance.furnitureModelIdentification
-          ? `${attendance.furnitureModelIdentification.configuration} (origem: ${attendance.furnitureModelIdentification.origin})`
-          : 'Ainda não identificada — trate mecanismo/retrátil como "Decisão pendente", nunca como presente por padrão.'
-      }
-- Revisão do responsável concluída: ${attendance.reviewCompleted ? 'Sim' : 'Ainda preliminar'}
-- Inspeção interna na oficina realizada: ${attendance.internalInspectionCompleted ? 'Sim' : 'Não'}
-- Dados da inspeção de espuma na oficina: ${JSON.stringify(attendance.foamInspection)}
-
-CATÁLOGO REAL DE ESPUMAS E TECIDOS DISPONÍVEIS (única fonte válida de densidade/produto — nunca invente um código que não esteja aqui; se nada aqui servir, diga "sem opção equivalente no catálogo atual"):
-${foamAndFabricCatalogSummary || '(nenhum item de espuma ou tecido cadastrado no catálogo ainda)'}
-
-DEFEITOS CONSIDERADOS APÓS REVISÃO:
-${activeFindings
-  .map(
-    (f) =>
-      `- [${f.area}] (${f.origin} | Gravidade: ${f.severity} | Status: ${f.reviewStatus}): ${f.defectOrSuspicion} -> Serviço sugerido: ${f.suggestedService}`
-  )
-  .join('\n')}
-
-TAREFA (SEGUNDA AVALIAÇÃO — REAPROVEITAMENTO, PROPOSTAS E PARECER PRELIMINAR):
-1. Gere a tabela de avaliação de reaproveitamento para TODOS os 10 componentes obrigatórios:
-   "Madeira", "Pés", "Ferragens", "Mecanismos", "Molas", "Percintas", "Espumas", "Enchimentos", "Revestimento", "Zíperes e acabamentos".
-   - Classificações permitidas:
-     * "Candidato a reaproveitamento, sujeito à inspeção"
-     * "Recuperável com reparo, sujeito à inspeção"
-     * "Substituição indicada"
-     * "Decisão pendente"
-     * "Não se aplica a este modelo" — use ESTRITAMENTE quando a configuração do móvel já identificada acima (nunca por suposição) deixar claro que o componente não existe nesta peça. Exemplo real: móvel identificado como "sofá fixo" (sem retrátil/reclinável) não tem mecanismo retrátil de verdade — "Mecanismos" deve ser "Não se aplica a este modelo", nunca "Substituição indicada" nem gerar peça de catraca/trilho pra comprar. Se a configuração ainda não foi identificada (ver acima), NUNCA use este valor por suposição — use "Decisão pendente".
-   - Para espumas cobertas, registre obrigatoriamente que a inspeção presencial na oficina é necessária (deformação permanente, retorno após compressão, esfarelamento, odor e umidade). Quando a classificação de "Espumas" for "Substituição indicada" ou "Recuperável com reparo", preencha "recommendedSpecification" com uma densidade/produto REAL do catálogo acima (nunca invente um código) — se a inspeção presencial ainda não ocorreu e não há certeza suficiente pra escolher qual densidade, escreva "densidade a definir na inspeção presencial" em vez de deixar vago ou citar múltiplas densidades como opção.
-   - Para "Revestimento": se o cliente já informou preferência de tecido (ver "Preferência de tecido e conforto" acima), "recommendedSpecification" deve ser EXATAMENTE esse tecido (ou o item mais equivalente do catálogo acima) — nunca ofereça dois ou três tecidos alternativos como se fossem todos pra comprar; uma única peça de reforma compra UM tecido. Se o cliente não tiver preferência definida, escreva "tecido a definir com o cliente" em "recommendedSpecification" em vez de sugerir opções.
-   - NÃO apresente economia em Reais (R$) nem em percentuais (%). Descreva apenas o efeito técnico esperado no custo e onde o reaproveitamento pode gerar retrabalho.
-2. Prepare as 3 propostas de reforma (ESSENCIAL, RECOMENDADA, COMPLETA), marcando se cada proposta é justificável com os dados atuais. Nos arrays de materiais (materialsToKeep/materialsToRecover/materialsToReplace), cite cada componente/decisão UMA única vez (nunca repita o mesmo componente com nomes diferentes) e, pra Revestimento, cite apenas o tecido já definido em "recommendedSpecification" acima — nunca uma lista de alternativas.
-3. Elabore a sugestão de parecer técnico ("Reforma potencialmente vantajosa", "Reforma viável com ressalvas", "Reforma aparentemente pouco vantajosa" ou "Dados insuficientes para concluir"), sem aplicar percentual fixo universal.`;
-
-      parts.push({ text: promptText });
-
-      const customReuseRules = [
-        store.settings.defectAgentCustomInstructions?.trim()
-          ? `METODOLOGIA DE DIAGNÓSTICO POR ÁREA:\n${store.settings.defectAgentCustomInstructions.trim()}`
-          : '',
-        store.settings.reuseAgentCustomInstructions?.trim()
-          ? `DIRETRIZES DO AGENTE DE REAPROVEITAMENTO:\n${store.settings.reuseAgentCustomInstructions.trim()}`
-          : '',
-        store.settings.proposalAgentCustomInstructions?.trim()
-          ? `DIRETRIZES DO AGENTE DE PROPOSTAS E PARECER:\n${store.settings.proposalAgentCustomInstructions.trim()}`
-          : '',
-      ]
-        .filter(Boolean)
-        .join('\n\n');
-
-      const reuseSystemInstruction = customReuseRules
-        ? `${ANALYST_SYSTEM_INSTRUCTION}\n\n${customReuseRules}`
-        : ANALYST_SYSTEM_INSTRUCTION;
-
-      const { response, usedModel: modelName } = await generateContentWithRetryAndFallback({
-        preferredModel,
-        parts,
-        systemInstruction: reuseSystemInstruction,
-        lockKey: `reuse:${attendance.id}`,
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            reuseItems: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  component: { type: Type.STRING },
-                  condition: { type: Type.STRING },
-                  classification: {
-                    type: Type.STRING,
-                    description:
-                      'Valores aceitos: "Candidato a reaproveitamento, sujeito à inspeção", "Recuperável com reparo, sujeito à inspeção", "Substituição indicada", "Decisão pendente", "Não se aplica a este modelo" (só quando a configuração real já identificada do móvel comprovar que o componente não existe nesta peça — nunca por suposição).',
-                  },
-                  requiredRecovery: { type: Type.STRING },
-                  approvalCriteria: { type: Type.STRING },
-                  expectedCostEffect: {
-                    type: Type.STRING,
-                    description:
-                      'Efeito qualitativo esperado no custo (PROIBIDO citar R$ ou percentuais).',
-                  },
-                  recommendedSpecification: {
-                    type: Type.STRING,
-                    description:
-                      'Só para Espumas (densidade/produto real do catálogo informado, ou "densidade a definir na inspeção presencial") e Revestimento (o tecido já preferido pelo cliente, ou "tecido a definir com o cliente") — nunca invente um código fora do catálogo nem cite mais de uma opção. Deixe vazio para os demais componentes.',
-                  },
-                },
-                required: [
-                  'component',
-                  'condition',
-                  'classification',
-                  'requiredRecovery',
-                  'approvalCriteria',
-                  'expectedCostEffect',
-                ],
-              },
-            },
-            materialConsumptionAndReworkAnalysis: {
-              type: Type.STRING,
-              description:
-                'Explicação detalhada de onde há possibilidade de reduzir consumo de material e onde o reaproveitamento pode gerar retrabalho futuro.',
-            },
-            proposals: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  tier: {
-                    type: Type.STRING,
-                    description: 'ESSENCIAL, RECOMENDADA ou COMPLETA',
-                  },
-                  title: { type: Type.STRING },
-                  justifiable: { type: Type.BOOLEAN },
-                  justificationNote: { type: Type.STRING },
-                  services: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  materialsToKeep: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  materialsToRecover: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  materialsToReplace: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  pendingItems: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  benefitsAndLimitations: { type: Type.STRING },
-                },
-                required: [
-                  'tier',
-                  'title',
-                  'justifiable',
-                  'justificationNote',
-                  'services',
-                  'materialsToKeep',
-                  'materialsToRecover',
-                  'materialsToReplace',
-                  'pendingItems',
-                  'benefitsAndLimitations',
-                ],
-              },
-            },
-            opinionDraft: {
-              type: Type.OBJECT,
-              properties: {
-                structureStateSummary: { type: Type.STRING },
-                damageExtentSummary: { type: Type.STRING },
-                possibleRecoverySummary: { type: Type.STRING },
-                reusableMaterialsSummary: { type: Type.STRING },
-                complexityLevel: {
-                  type: Type.STRING,
-                  description: 'Baixa, Média, Alta ou A confirmar na oficina',
-                },
-                expectedResultSummary: { type: Type.STRING },
-                conclusion: {
-                  type: Type.STRING,
-                  description:
-                    'Valores aceitos: "Reforma potencialmente vantajosa", "Reforma viável com ressalvas", "Reforma aparentemente pouco vantajosa", "Dados insuficientes para concluir".',
-                },
-                reasons: { type: Type.STRING },
-                pendingFactors: { type: Type.STRING },
-                whatCouldChangeConclusion: { type: Type.STRING },
-                clientPlainLanguageSummary: { type: Type.STRING },
-                recommendedNextStep: { type: Type.STRING },
-              },
-              required: [
-                'structureStateSummary',
-                'damageExtentSummary',
-                'possibleRecoverySummary',
-                'reusableMaterialsSummary',
-                'complexityLevel',
-                'expectedResultSummary',
-                'conclusion',
-                'reasons',
-                'pendingFactors',
-                'whatCouldChangeConclusion',
-                'clientPlainLanguageSummary',
-                'recommendedNextStep',
-              ],
-            },
-          },
-          required: [
-            'reuseItems',
-            'materialConsumptionAndReworkAnalysis',
-            'proposals',
-            'opinionDraft',
-          ],
-        },
-      });
-
-      const rawText = response.text;
-      if (!rawText) {
-        throw new Error('O modelo de IA retornou uma resposta vazia na avaliação de reaproveitamento.');
-      }
-
-      const parsed = JSON.parse(rawText) as {
-        reuseItems: Array<{
-          component: string;
-          condition: string;
-          classification: string;
-          requiredRecovery: string;
-          approvalCriteria: string;
-          expectedCostEffect: string;
-          recommendedSpecification?: string;
-        }>;
-        materialConsumptionAndReworkAnalysis: string;
-        proposals: ReformProposal[];
-        opinionDraft: Partial<FeasibilityOpinion>;
-      };
-
-      const validClassifications = [
-        'Candidato a reaproveitamento, sujeito à inspeção',
-        'Recuperável com reparo, sujeito à inspeção',
-        'Substituição indicada',
-        'Decisão pendente',
-        'Não se aplica a este modelo',
-      ];
-
-      const reuseMap = new Map<string, ReuseEvaluationItem>();
-      (parsed.reuseItems || []).forEach((item, idx) => {
-        const matchedComp =
-          REUSE_COMPONENTS.find(
-            (c) => c.toLowerCase() === item.component.trim().toLowerCase()
-          ) || REUSE_COMPONENTS[idx % REUSE_COMPONENTS.length];
-        const classification = validClassifications.includes(item.classification)
-          ? (item.classification as ReuseEvaluationItem['classification'])
-          : 'Decisão pendente';
-
-        reuseMap.set(matchedComp, {
-          id: `ru-${Date.now()}-${idx}`,
-          component: matchedComp,
-          condition: item.condition || 'Sujeito à abertura do estofado na oficina.',
-          classification,
-          requiredRecovery: item.requiredRecovery || 'Inspeção presencial na oficina.',
-          approvalCriteria: item.approvalCriteria || 'Ausência de danos estruturais ou fadiga.',
-          expectedCostEffect:
-            item.expectedCostEffect ||
-            'A definir conforme resultado da inspeção técnica presencial.',
-          recommendedSpecification: item.recommendedSpecification?.trim() || undefined,
-        });
-      });
-
-      const completeReuseItems: ReuseEvaluationItem[] = REUSE_COMPONENTS.map((comp, idx) => {
-        const existing = reuseMap.get(comp);
-        if (existing) return existing;
-        return {
-          id: `ru-${Date.now()}-fallback-${idx}`,
-          component: comp,
-          condition:
-            comp === 'Espumas'
-              ? 'Espuma coberta pelo revestimento; inspeção presencial na oficina é obrigatória.'
-              : 'Componente aguarda inspeção presencial na oficina.',
-          classification: 'Decisão pendente',
-          requiredRecovery: 'Verificar estado físico após abertura do móvel na oficina.',
-          approvalCriteria: 'Integridade física, ausência de deformação, odor, umidade ou folgas.',
-          expectedCostEffect: 'Impacto no custo depende de aprovação técnica na bancada.',
-        };
-      });
-
-      const validConclusions = [
-        'Reforma potencialmente vantajosa',
-        'Reforma viável com ressalvas',
-        'Reforma aparentemente pouco vantajosa',
-        'Dados insuficientes para concluir',
-      ];
-
-      const draft = parsed.opinionDraft || {};
-      const conclusion = validConclusions.includes(draft.conclusion || '')
-        ? (draft.conclusion as FeasibilityOpinion['conclusion'])
-        : 'Dados insuficientes para concluir';
-
-      const now = new Date().toISOString();
-      attendance.reuseItems = completeReuseItems;
-      attendance.materialConsumptionAndReworkAnalysis =
-        parsed.materialConsumptionAndReworkAnalysis || '';
-
-      // Trava de aprovação: se a proposta atualmente selecionada já foi aprovada
-      // (decisões por componente confirmadas), a nova análise nunca a sobrescreve
-      // silenciosamente — o array inteiro é arquivado antes da substituição.
-      const approvedProposal = attendance.proposals.find(
-        (p) => p.tier === attendance.selectedProposalTier && p.approved === true
-      );
-      if (approvedProposal && attendance.proposals.length > 0) {
-        attendance.proposalRevisions = [...(attendance.proposalRevisions || []), attendance.proposals];
-        attendance.auditHistory.unshift({
-          id: `log-${Date.now()}`,
-          timestamp: now,
-          actor: 'Sistema',
-          stage: 'Propostas de Reforma',
-          action: 'Propostas anteriores arquivadas antes de nova análise',
-          details: `A proposta ${approvedProposal.tier} já estava aprovada. As propostas anteriores foram preservadas em proposalRevisions antes da nova análise de reaproveitamento.`,
-        });
-      }
-      attendance.proposals = parsed.proposals || [];
-      attendance.opinion = {
-        ...attendance.opinion,
-        isPreliminary: !(
-          attendance.internalInspectionCompleted && attendance.budget.confirmedByResponsible
-        ),
-        structureStateSummary:
-          draft.structureStateSummary || attendance.opinion.structureStateSummary,
-        damageExtentSummary:
-          draft.damageExtentSummary || attendance.opinion.damageExtentSummary,
-        possibleRecoverySummary:
-          draft.possibleRecoverySummary || attendance.opinion.possibleRecoverySummary,
-        reusableMaterialsSummary:
-          draft.reusableMaterialsSummary || attendance.opinion.reusableMaterialsSummary,
-        complexityLevel:
-          draft.complexityLevel === 'Baixa' ||
-          draft.complexityLevel === 'Média' ||
-          draft.complexityLevel === 'Alta'
-            ? draft.complexityLevel
-            : 'A confirmar na oficina',
-        expectedResultSummary:
-          draft.expectedResultSummary || attendance.opinion.expectedResultSummary,
-        conclusion,
-        reasons: draft.reasons || attendance.opinion.reasons,
-        pendingFactors: draft.pendingFactors || attendance.opinion.pendingFactors,
-        whatCouldChangeConclusion:
-          draft.whatCouldChangeConclusion || attendance.opinion.whatCouldChangeConclusion,
-        clientPlainLanguageSummary:
-          draft.clientPlainLanguageSummary || attendance.opinion.clientPlainLanguageSummary,
-        recommendedNextStep:
-          draft.recommendedNextStep || attendance.opinion.recommendedNextStep,
-      };
-
-      attendance.staleness = {
-        ...attendance.staleness,
-        reuseNeedsReview: false,
-        proposalNeedsReview: false,
-        opinionNeedsReview: false,
-      };
-      attendance.auditHistory.unshift({
-        id: `log-${Date.now()}`,
-        timestamp: now,
-        actor: `Agente Analista IA (${modelName})`,
-        stage: 'Reaproveitamento e Propostas',
-        action: 'Segunda avaliação de materiais e propostas gerada',
-        details: 'Avaliação de 10 componentes, 3 propostas de reforma e parecer técnico.',
-      });
-      attendance.updatedAt = now;
 
       saveStore(store);
       broadcastRealtimeEvent({
         type: 'attendance:updated',
-        timestamp: now,
-        sourceStationName: `IA Claude (${modelName})`,
+        timestamp: new Date().toISOString(),
+        sourceStationName: `IA Claude (${result.modelName})`,
         attendance,
       });
       res.json({ ok: true, attendance });
@@ -10099,8 +10377,18 @@ REGRAS ESTRITAS E INEGOCIÁVEIS DA JÚLIA:
       return;
     }
     const store = loadStore();
+    // Roda ANTES de processar a fila de BackgroundTasks de propósito: qualquer
+    // avaliação de reaproveitamento enfileirada aqui (passo 2 da varredura) já
+    // tem chance de ser executada no MESMO ciclo do Scheduler, em vez de esperar
+    // o próximo minuto. autoAdvanceAttendances pode mutar o store sem passar por
+    // nenhuma BackgroundTask (handoff direto, pedido de compra) — por isso o
+    // saveStore aqui não pode depender só do que processDueBackgroundTasks decide.
+    const autoAdvanceLogs = autoAdvanceAttendances(store);
     const outcomes = await processDueBackgroundTasks(store);
-    res.json({ ok: true, processed: outcomes.length, outcomes });
+    if (autoAdvanceLogs.length > 0) {
+      saveStore(store);
+    }
+    res.json({ ok: true, processed: outcomes.length, outcomes, autoAdvanced: autoAdvanceLogs });
   });
 
   // Correção pontual e idempotente: appState/main passou do limite de 1MB do
