@@ -1855,7 +1855,226 @@ function checkAndCreateReplenishmentOrder(store: PersistentStore, product: Ready
     createdBy: 'Sistema (reposição automática)',
   };
   henriqueData.productionOrders.unshift(order);
-  notifyMilaOfProductionOrder(store, order);
+  handleNewProductionOrderMaterialCheck(store, order);
+}
+
+// Checa se o produto pronto tem um manual de execução já APROVADO (status
+// 'aprovado' é uma aprovação humana real, não um rascunho da IA) com lista de
+// peças — e, se tiver, se o estoque físico disponível (físico - reservado) de
+// cada item cobre a necessidade desta ordem. Sem manual aprovado, não há como
+// calcular nada: retorna hasApprovedBOM=false, nunca inventa uma lista.
+function checkProductionOrderMaterialAvailability(
+  store: PersistentStore,
+  order: ProductionOrder,
+  product: ReadyMadeProduct
+): {
+  hasApprovedBOM: boolean;
+  sufficient: boolean;
+  shortfalls: Array<{
+    manualItemId: string;
+    category: string;
+    materialName: string;
+    neededQuantity: number;
+    availableQuantity: number;
+    materialCatalogItemId?: string;
+  }>;
+} {
+  const approvedManual = (product.manuals || [])
+    .filter((m) => m.status === 'aprovado')
+    .sort((a, b) => b.version - a.version)[0];
+  if (!approvedManual) {
+    return { hasApprovedBOM: false, sufficient: false, shortfalls: [] };
+  }
+
+  const shortfalls: Array<{
+    manualItemId: string;
+    category: string;
+    materialName: string;
+    neededQuantity: number;
+    availableQuantity: number;
+    materialCatalogItemId?: string;
+  }> = [];
+  for (const item of approvedManual.partsList) {
+    const neededQuantity = item.requiredQuantity * order.quantityToProduce;
+    const catalogItem = item.materialCatalogItemId
+      ? store.materials.find((m) => m.id === item.materialCatalogItemId)
+      : undefined;
+    const availableQuantity = catalogItem ? (catalogItem.physicalStock || 0) - (catalogItem.reservedStock || 0) : 0;
+    if (!catalogItem || availableQuantity < neededQuantity) {
+      shortfalls.push({
+        manualItemId: item.id,
+        category: item.category || 'Matéria-prima',
+        materialName: catalogItem?.name || item.name,
+        neededQuantity,
+        availableQuantity,
+        materialCatalogItemId: item.materialCatalogItemId,
+      });
+    }
+  }
+  return { hasApprovedBOM: true, sufficient: shortfalls.length === 0, shortfalls };
+}
+
+// Cria um atendimento interno só pra tramitar a compra do material faltante
+// identificado acima — mesmo padrão já usado por /send-to-lucas (isInternalProduction,
+// linkedProductionOrderId), mas indo direto pra Ana (não precisa de ficha técnica do
+// Lucas, o material já está definido pelo manual aprovado). Reaproveita o mesmo
+// PurchaseRequestPackage/rota de cotação/aprovação já usados por Reforma e Fabricação —
+// nenhuma tela nova precisa existir na Ana ou na Mila.
+function createPurchaseRequestForStockShortfall(
+  store: PersistentStore,
+  order: ProductionOrder,
+  product: ReadyMadeProduct,
+  shortfalls: Array<{
+    manualItemId: string;
+    category: string;
+    materialName: string;
+    neededQuantity: number;
+    availableQuantity: number;
+    materialCatalogItemId?: string;
+  }>
+): { attendance: AttendanceRecord; purchaseRequest: PurchaseRequestPackage } {
+  const now = new Date().toISOString();
+  const attendance: AttendanceRecord = {
+    id: `att-stock-${Date.now()}`,
+    ownerId: 'system',
+    attendanceNumber: `EST-${order.orderNumber}`,
+    status: 'Rascunho',
+    currentStep: 1,
+    clientName: `Produção Interna — Reposição de Estoque (${order.orderNumber})`,
+    clientPhone: 'não aplicável (produção interna)',
+    furnitureType: product.name,
+    piecesCount: `${order.quantityToProduce} unidade(s)`,
+    approxMeasurements: 'não aplicável (compra de matéria-prima para estoque)',
+    usageTime: '',
+    reportedDefects: '',
+    desiredService: 'Compra de matéria-prima para produção de reposição de estoque',
+    previousReforms: '',
+    fabricAndComfortPreference: 'não informado',
+    notes: `Necessidade de compra gerada automaticamente pela ordem de produção ${order.orderNumber} (reposição de "${product.name}") — material insuficiente no estoque atual, conforme manual de execução aprovado.`,
+    createdAt: now,
+    updatedAt: now,
+    orderType: 'Fabricação',
+    isInternalProduction: true,
+    linkedProductionOrderId: order.id,
+    currentDesk: 'ana_compras',
+    deskStatus: 'transferido',
+    photos: [],
+    leftRightReference: 'Olhando o móvel de frente',
+    defectFindings: [],
+    analysisLimitations: [],
+    requestedAdditionalPhotos: [],
+    aiPreliminarySummary: '',
+    reviewCompleted: false,
+    reviewerName: 'Henrique (Produção e Controle de Estoque)',
+    reviewerGeneralNotes: '',
+    internalInspectionCompleted: false,
+    reuseItems: [],
+    foamInspection: {
+      inspectedByWorkshop: false,
+      permanentDeformation: 'Não avaliado',
+      compressionReturn: 'Não avaliado',
+      crumbling: 'Não avaliado',
+      odor: 'Não avaliado',
+      moisture: 'Não avaliado',
+      workshopNotes: '',
+    },
+    materialConsumptionAndReworkAnalysis: '',
+    proposals: [],
+    selectedProposalTier: 'RECOMENDADA',
+    budget: {
+      items: [],
+      cuttingPlanConfirmed: false,
+      sellingPriceCents: null,
+      paymentConditions: 'não informado',
+      confirmedByResponsible: false,
+    },
+    opinion: {
+      isPreliminary: true,
+      structureStateSummary: 'não informado',
+      damageExtentSummary: 'não informado',
+      possibleRecoverySummary: 'não informado',
+      reusableMaterialsSummary: 'não informado',
+      complexityLevel: 'A confirmar na oficina',
+      expectedResultSummary: 'não informado',
+      conclusion: 'Dados insuficientes para concluir',
+      reasons: `Compra de reposição de estoque — ordem ${order.orderNumber}, não é avaliação de reforma.`,
+      pendingFactors: '',
+      whatCouldChangeConclusion: '',
+      clientPlainLanguageSummary: '',
+      recommendedNextStep: '',
+    },
+    hiddenDamages: [],
+    auditHistory: [
+      {
+        id: `log-${Date.now()}`,
+        timestamp: now,
+        actor: 'Henrique (Produção e Controle de Estoque)',
+        stage: 'Produção para Estoque',
+        action: 'Pedido de compra enviado para Ana (Compras & Suprimentos)',
+        details: `Material insuficiente pra ordem ${order.orderNumber}: ${shortfalls.map((s) => s.materialName).join(', ')}.`,
+      },
+    ],
+    staleness: {
+      defectsAnalysisNeedsReview: false,
+      responsibleReviewNeedsUpdate: false,
+      reuseNeedsReview: false,
+      proposalNeedsReview: false,
+      opinionNeedsReview: false,
+    },
+    complaints: [],
+    materialsLists: [],
+    purchaseRequests: [],
+    handoffHistory: [],
+  };
+
+  const purchaseRequest: PurchaseRequestPackage = {
+    id: `pr-${Date.now()}`,
+    createdAt: now,
+    createdBy: 'Henrique (Produção e Controle de Estoque)',
+    attendanceId: attendance.id,
+    attendanceNumber: attendance.attendanceNumber,
+    clientName: attendance.clientName,
+    furnitureType: attendance.furnitureType,
+    proposalTier: 'RECOMENDADA',
+    materialsListId: `stock-${order.id}`,
+    materialsListRevision: 1,
+    items: shortfalls.map((s) => ({
+      component: s.category,
+      materialName: s.materialCatalogItemId ? s.materialName : `${s.materialName} (sem correspondência no catálogo)`,
+      unit: 'un',
+      purchaseQuantity: Math.max(0, s.neededQuantity - Math.max(0, s.availableQuantity)),
+      quantityStatus: 'Confirmada',
+    })),
+    technicalSummarySnapshot: {
+      conclusion: 'Dados insuficientes para concluir',
+      structureStateSummary: 'não informado',
+      damageExtentSummary: 'não informado',
+      reasons: `Reposição de estoque — ordem ${order.orderNumber} (${product.name}, ${order.quantityToProduce} unidade(s)).`,
+    },
+    visualReferencePhotoIds: [],
+    visualBoardPending: true,
+    pendingQuantities: shortfalls
+      .filter((s) => !s.materialCatalogItemId)
+      .map((s) => `${s.materialName}: sem correspondência no catálogo de matéria-prima — cadastrar antes de cotar.`),
+    sourcingNotes: `Compra de material faltante para a ordem de produção ${order.orderNumber} (${product.name}, ${order.quantityToProduce} unidade(s)).`,
+    status: 'aguardando_cotacao',
+  };
+
+  attendance.purchaseRequests = [purchaseRequest];
+  store.attendances.push(attendance);
+
+  createOrderHandoff(store, attendance, {
+    fromDesk: 'henrique_producao',
+    toDesk: 'ana_compras',
+    reason: `Falta de material pra ordem de produção ${order.orderNumber} (${product.name}).`,
+    completedSummary: `Henrique identificou ${shortfalls.length} item(ns) de matéria-prima insuficiente(s) pra esta ordem, conforme manual de execução aprovado.`,
+    pendingItems: shortfalls.map(
+      (s) => `${s.materialName}: precisa ${s.neededQuantity}, disponível ${Math.max(0, s.availableQuantity)}`
+    ),
+    nextActionExpected: 'Cotar os itens faltantes e devolver à Mila para aprovação da compra.',
+  });
+
+  return { attendance, purchaseRequest };
 }
 
 // Henrique nunca compra matéria-prima por conta própria (regra de segurança
@@ -1889,6 +2108,37 @@ function notifyMilaOfProductionOrder(store: PersistentStore, order: ProductionOr
     modality: 'texto',
     timestamp: new Date().toISOString(),
   });
+}
+
+// Ponto único chamado toda vez que uma ordem de produção nasce (automática ou
+// manual) — decide o que fazer com base na disponibilidade REAL de material:
+// sem manual aprovado, mantém o único caminho honesto possível (aviso em texto
+// pra Mila, como já era); com manual aprovado e material suficiente, não faz
+// nada além de marcar o status (ordem segue pra produção sem passar por
+// cotação, como pedido); com material insuficiente, abre o pedido de compra
+// estruturado pra Ana automaticamente.
+function handleNewProductionOrderMaterialCheck(store: PersistentStore, order: ProductionOrder): void {
+  const julianoData = getJulianoData(store);
+  const product = julianoData.products.find((p) => p.id === order.productId);
+  if (!product) return;
+
+  const availability = checkProductionOrderMaterialAvailability(store, order, product);
+  order.materialAvailabilityCheckedAt = new Date().toISOString();
+
+  if (!availability.hasApprovedBOM) {
+    order.materialAvailabilityStatus = 'sem_bom_cadastrado';
+    notifyMilaOfProductionOrder(store, order);
+    return;
+  }
+
+  if (availability.sufficient) {
+    order.materialAvailabilityStatus = 'suficiente';
+    return;
+  }
+
+  order.materialAvailabilityStatus = 'aguardando_compra';
+  const { attendance } = createPurchaseRequestForStockShortfall(store, order, product, availability.shortfalls);
+  order.linkedPurchaseAttendanceId = attendance.id;
 }
 
 // Decodifica uma data URL (data:<mime>;base64,<...>) e salva como arquivo de
@@ -8695,12 +8945,20 @@ Sua tarefa agora é só montar o plano de corte técnico (tecidos e espumas) de 
         notes: notes?.trim() || undefined,
       };
 
+      // Compra de reposição de estoque (Henrique) volta pra ele iniciar a produção
+      // assim que o material físico chegar — nunca pra Helena, que só acompanha
+      // (ver mesa da Helena). Reforma/Fabricação seguem pra Helena normalmente.
+      const destinationDesk: DepartmentId = attendance.isInternalProduction ? 'henrique_producao' : 'supervisora_geral';
+      const destinationAction = attendance.isInternalProduction
+        ? 'Material aprovado para compra — iniciar a produção assim que o material físico chegar na oficina.'
+        : 'Acompanhar a execução da reforma com materiais já aprovados.';
+
       const { handoff, alreadyTransferred } = createOrderHandoff(store, attendance, {
         fromDesk: 'mila_financeiro',
-        toDesk: 'supervisora_geral',
+        toDesk: destinationDesk,
         reason: `Compra do pedido ${purchaseRequest.id} aprovada por ${approvedBy.trim()}.`,
         completedSummary: `Pedido ${purchaseRequest.id} (R$ ${((purchaseRequest.quote?.totalCostCents || 0) / 100).toFixed(2)}) aprovado para compra.`,
-        nextActionExpected: 'Acompanhar a execução da reforma com materiais já aprovados.',
+        nextActionExpected: destinationAction,
       });
 
       attendance.auditHistory.unshift({
@@ -12143,7 +12401,7 @@ Sua tarefa agora é montar o manual de execução de um produto pronto do catál
         createdBy: createdBy?.trim() || 'Responsável pela fábrica',
       };
       henriqueData.productionOrders.unshift(order);
-      notifyMilaOfProductionOrder(store, order);
+      handleNewProductionOrderMaterialCheck(store, order);
       saveStore(store);
       res.json({ ok: true, order, henriqueData });
     } catch (error) {

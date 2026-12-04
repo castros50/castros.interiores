@@ -2004,6 +2004,19 @@ export interface ProductionOrder {
   // plano de corte — nunca mais de um por ordem (reenviar atualizaria o
   // mesmo pedido, não criaria outro).
   linkedAttendanceId?: string;
+  // Checagem de disponibilidade de material feita na criação da ordem, contra o
+  // manual de execução APROVADO do produto (ReadyMadeProductManual.partsList,
+  // já ligado ao catálogo real por materialCatalogItemId) — nunca inventada.
+  // 'sem_bom_cadastrado': produto não tem manual aprovado ainda, não há como
+  // calcular; 'suficiente': segue pra produção sem passar por cotação;
+  // 'aguardando_compra': falta material, pedido de compra estruturado já
+  // enviado pra Ana (ver linkedPurchaseAttendanceId).
+  materialAvailabilityStatus?: 'sem_bom_cadastrado' | 'suficiente' | 'aguardando_compra';
+  materialAvailabilityCheckedAt?: string;
+  // Id do atendimento interno criado só pra tramitar a compra do material
+  // faltante (Ana cota, Mila aprova) — nunca o mesmo de linkedAttendanceId,
+  // que é da ficha técnica no Lucas.
+  linkedPurchaseAttendanceId?: string;
 }
 
 export interface StockEntryRecord {

@@ -41,6 +41,8 @@ import {
   BackgroundTask,
   AgentChatMessage,
   PaidAdBudgetProposal,
+  ProductionOrder,
+  ReadyMadeProduct,
 } from '../types';
 import { formatCurrencyBRL } from '../utils/calculations';
 import { AgentVoiceTextChat } from './AgentVoiceTextChat';
@@ -165,9 +167,43 @@ export const SupervisorDesk: React.FC<SupervisorDeskProps> = ({
   const [paidAdActionNotes, setPaidAdActionNotes] = useState('');
   const [isSubmittingPaidAdAction, setIsSubmittingPaidAdAction] = useState(false);
 
+  // --- Henrique (produção pra estoque) — ordens de produção e produtos
+  // prontos, sempre dados reais vindos do servidor (nunca simulados aqui).
+  const [productionOrders, setProductionOrders] = useState<ProductionOrder[]>([]);
+  const [readyMadeProducts, setReadyMadeProducts] = useState<ReadyMadeProduct[]>([]);
+  const [isLoadingHenrique, setIsLoadingHenrique] = useState(false);
+
   useEffect(() => {
     setAutomationSettings(settings);
   }, [settings]);
+
+  const loadHenriqueData = useCallback(async () => {
+    setIsLoadingHenrique(true);
+    try {
+      const [henriqueRes, julianoRes] = await Promise.all([
+        fetch('/api/henrique/production-orders'),
+        fetch('/api/juliano/products'),
+      ]);
+      if (henriqueRes.ok) {
+        const henriqueJson = await henriqueRes.json();
+        if (henriqueJson.ok) setProductionOrders(henriqueJson.henriqueData?.productionOrders || []);
+      }
+      if (julianoRes.ok) {
+        const julianoJson = await julianoRes.json();
+        if (julianoJson.ok) setReadyMadeProducts(julianoJson.products || []);
+      }
+    } catch {
+      // painel segue mostrando o último dado carregado — sem fingir sucesso
+    } finally {
+      setIsLoadingHenrique(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'compras') {
+      loadHenriqueData();
+    }
+  }, [activeTab, loadHenriqueData]);
 
   const loadAutomationData = useCallback(async () => {
     setIsLoadingAutomation(true);
@@ -937,6 +973,164 @@ export const SupervisorDesk: React.FC<SupervisorDeskProps> = ({
                 </tbody>
               </table>
             </div>
+
+            {/* Henrique (produção pra estoque) — necessidades de reposição, ordens
+                abertas e pendências de material, sempre dados reais do servidor
+                (ver /api/henrique/production-orders e /api/juliano/products). */}
+            <div className="flex justify-between items-center pt-2">
+              <h3 className="font-bold text-sm text-[#181512]">
+                Henrique — Reposição de Estoque (Produtos Prontos)
+                {isLoadingHenrique && <span className="ml-2 text-[10px] text-[#9A7138] font-normal">atualizando…</span>}
+              </h3>
+            </div>
+
+            {(() => {
+              const lowStockProducts = readyMadeProducts.filter(
+                (p) => typeof p.minStockQuantity === 'number' && p.stockQuantity <= (p.minStockQuantity as number)
+              );
+              const openOrders = productionOrders.filter(
+                (o) => o.status === 'Pendente' || o.status === 'Em Fabricação'
+              );
+              const blockedOrders = openOrders.filter(
+                (o) => o.materialAvailabilityStatus === 'aguardando_compra' || o.materialAvailabilityStatus === 'sem_bom_cadastrado'
+              );
+              const recentlyCompleted = productionOrders
+                .filter((o) => o.status === 'Concluída')
+                .sort((a, b) => (b.completedAt || '').localeCompare(a.completedAt || ''))
+                .slice(0, 5);
+
+              const statusBadge = (order: ProductionOrder) => {
+                if (order.status === 'Concluída') return { label: 'Concluída', cls: 'bg-emerald-100 text-emerald-800' };
+                if (order.status === 'Cancelada') return { label: 'Cancelada', cls: 'bg-[#EFECE6] text-[#6B6257]' };
+                if (order.materialAvailabilityStatus === 'sem_bom_cadastrado')
+                  return { label: 'Sem manual aprovado', cls: 'bg-amber-100 text-amber-800' };
+                if (order.materialAvailabilityStatus === 'aguardando_compra')
+                  return { label: 'Aguardando compra (Ana/Mila)', cls: 'bg-red-100 text-red-800' };
+                if (order.status === 'Em Fabricação') return { label: 'Em fabricação', cls: 'bg-blue-100 text-blue-800' };
+                return { label: 'Pronta para produção', cls: 'bg-emerald-100 text-emerald-800' };
+              };
+
+              return (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className="bg-[#FAF8F5] border border-[#E5DEC9] rounded-lg p-3">
+                      <p className="text-[10px] uppercase font-bold text-[#9A7138]">Produtos em Estoque Crítico</p>
+                      <p className="text-xl font-bold font-mono text-[#181512] mt-1">{lowStockProducts.length}</p>
+                    </div>
+                    <div className="bg-[#FAF8F5] border border-[#E5DEC9] rounded-lg p-3">
+                      <p className="text-[10px] uppercase font-bold text-[#9A7138]">Ordens de Produção Abertas</p>
+                      <p className="text-xl font-bold font-mono text-[#181512] mt-1">{openOrders.length}</p>
+                    </div>
+                    <div className="bg-[#FAF8F5] border border-red-200 rounded-lg p-3">
+                      <p className="text-[10px] uppercase font-bold text-red-700">Travadas (material/manual)</p>
+                      <p className="text-xl font-bold font-mono text-red-900 mt-1">{blockedOrders.length}</p>
+                    </div>
+                  </div>
+
+                  {lowStockProducts.length > 0 && (
+                    <div className="border border-[#E5DEC9] rounded-xl overflow-hidden">
+                      <div className="bg-[#181512] text-[#F9F6F0] text-xs font-bold py-2 px-3">
+                        Produtos abaixo do estoque mínimo
+                      </div>
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-[#FAF8F5] text-[#6B6257]">
+                            <th className="py-2 px-3">Produto</th>
+                            <th className="py-2 px-3 text-right">Estoque Atual</th>
+                            <th className="py-2 px-3 text-right">Mínimo</th>
+                            <th className="py-2 px-3 text-right">Meta</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#EFECE6]">
+                          {lowStockProducts.map((p) => (
+                            <tr key={p.id} className="hover:bg-[#FAF8F5]">
+                              <td className="py-2 px-3 font-semibold text-[#181512]">
+                                {p.name} {p.code ? <span className="text-[#9A7138] font-mono">({p.code})</span> : null}
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono text-red-700 font-bold">{p.stockQuantity}</td>
+                              <td className="py-2 px-3 text-right font-mono">{p.minStockQuantity}</td>
+                              <td className="py-2 px-3 text-right font-mono">{p.targetStockQuantity ?? '—'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  <div className="border border-[#E5DEC9] rounded-xl overflow-hidden">
+                    <div className="bg-[#181512] text-[#F9F6F0] text-xs font-bold py-2 px-3">
+                      Ordens de produção em aberto
+                    </div>
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-[#FAF8F5] text-[#6B6257]">
+                          <th className="py-2 px-3">Ordem</th>
+                          <th className="py-2 px-3">Produto</th>
+                          <th className="py-2 px-3 text-right">Qtd.</th>
+                          <th className="py-2 px-3">Status</th>
+                          <th className="py-2 px-3">Aberta há</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#EFECE6]">
+                        {openOrders.length === 0 && (
+                          <tr>
+                            <td colSpan={5} className="py-3 px-3 text-center text-[#6B6257]">
+                              Nenhuma ordem de produção em aberto.
+                            </td>
+                          </tr>
+                        )}
+                        {openOrders.map((order) => {
+                          const badge = statusBadge(order);
+                          return (
+                            <tr key={order.id} className="hover:bg-[#FAF8F5]">
+                              <td className="py-2 px-3 font-mono font-bold text-[#9A7138]">{order.orderNumber}</td>
+                              <td className="py-2 px-3 font-semibold text-[#181512]">{order.productName}</td>
+                              <td className="py-2 px-3 text-right font-mono">{order.quantityToProduce}</td>
+                              <td className="py-2 px-3">
+                                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${badge.cls}`}>
+                                  {badge.label}
+                                </span>
+                              </td>
+                              <td className="py-2 px-3 text-[#6B6257]">{formatTimeSinceUpdate(order.createdAt)}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {recentlyCompleted.length > 0 && (
+                    <div className="border border-[#E5DEC9] rounded-xl overflow-hidden">
+                      <div className="bg-[#181512] text-[#F9F6F0] text-xs font-bold py-2 px-3">
+                        Produtos concluídos recentemente
+                      </div>
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-[#FAF8F5] text-[#6B6257]">
+                            <th className="py-2 px-3">Ordem</th>
+                            <th className="py-2 px-3">Produto</th>
+                            <th className="py-2 px-3 text-right">Qtd. Produzida</th>
+                            <th className="py-2 px-3">Concluída por</th>
+                            <th className="py-2 px-3">Quando</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#EFECE6]">
+                          {recentlyCompleted.map((order) => (
+                            <tr key={order.id} className="hover:bg-[#FAF8F5]">
+                              <td className="py-2 px-3 font-mono font-bold text-[#9A7138]">{order.orderNumber}</td>
+                              <td className="py-2 px-3 font-semibold text-[#181512]">{order.productName}</td>
+                              <td className="py-2 px-3 text-right font-mono">{order.actualQuantityProduced ?? '—'}</td>
+                              <td className="py-2 px-3 text-[#6B6257]">{order.completedBy || '—'}</td>
+                              <td className="py-2 px-3 text-[#6B6257]">{formatTimeSinceUpdate(order.completedAt)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         )}
 
