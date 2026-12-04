@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Camera,
   Upload,
@@ -192,6 +192,22 @@ export const AttendanceWorkspace: React.FC<AttendanceWorkspaceProps> = ({
   const [photoFurnitureInput, setPhotoFurnitureInput] = useState(
     attendance.furnitureType || 'Sofá'
   );
+  // useState só usa o valor inicial uma vez — se o Cadastro definisse o tipo de
+  // móvel DEPOIS que esta tela já tinha montado (ex.: atendimento criado com tipo
+  // vazio, preenchido só depois na aba 01), este campo ficava travado no valor
+  // antigo/fallback "Sofá" pra sempre, inclusive nas fotos realmente enviadas
+  // (ver o fallback em handleUploadFiles logo abaixo). Resincroniza sempre que o
+  // tipo de móvel mudar e o campo ainda não tiver sido editado manualmente para
+  // outra coisa pelo responsável.
+  const lastSyncedFurnitureTypeRef = useRef(attendance.furnitureType);
+  useEffect(() => {
+    if (attendance.furnitureType === lastSyncedFurnitureTypeRef.current) return;
+    setPhotoFurnitureInput((current) => {
+      const wasUntouched = current === (lastSyncedFurnitureTypeRef.current || 'Sofá');
+      return wasUntouched ? attendance.furnitureType || 'Sofá' : current;
+    });
+    lastSyncedFurnitureTypeRef.current = attendance.furnitureType;
+  }, [attendance.furnitureType]);
   const [isCameraModalOpen, setIsCameraModalOpen] = useState(false);
   const [lightboxPhoto, setLightboxPhoto] = useState<AttendancePhoto | null>(null);
   const [editingFindingId, setEditingFindingId] = useState<string | null>(null);
