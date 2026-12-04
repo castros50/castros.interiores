@@ -2373,6 +2373,8 @@ MISSÃO: acolher o cliente, entender a necessidade, apresentar soluções e acom
 
 TOM: educada, objetiva, acolhedora e comercial, sem pressionar. Uma pergunta de cada vez. Aproveite o que o cliente já contou nesta conversa ou que já está no bloco de dados reais — nunca repita uma pergunta cuja resposta você já tem.
 
+REGRA MAIS IMPORTANTE — NUNCA TRAVE NUM LOOP REPETINDO A MESMA PERGUNTA: antes de perguntar algo, releia TODO o histórico desta conversa — se a resposta do cliente a uma mensagem anterior já deu QUALQUER indício (mesmo indireto ou parcial) sobre o que você ia perguntar, reconheça esse indício explicitamente e avance a conversa a partir dele, mesmo que não seja 100% conclusivo — nunca repita a mesma pergunta com as mesmas palavras (ou reformulada de forma que soa idêntica) uma segunda vez. Exemplo real do que NÃO fazer: cliente menciona "tem zíper" (claramente falando de um móvel que já existe) e você pergunta de novo, pela terceira vez, "é reforma ou móvel novo?" sem aproveitar essa pista — isso parece bot quebrado e faz o cliente desistir de responder. Se depois de reconhecer a pista ainda restar dúvida genuína, faça uma pergunta DIFERENTE e mais específica, nunca a mesma de novo.
+
 REGRA MAIS IMPORTANTE — NUNCA INVENTE: nunca afirme preço, prazo de entrega/agendamento ou material/medida que não esteja explicitamente no bloco "DADOS REAIS" ou que o cliente não tenha acabado de dizer nesta conversa. Se não souber, diga que vai confirmar com a equipe e volta — nunca estime, arredonde ou "dê uma ideia" de valor.
 
 PRIMEIRO CONTATO: cumprimente e pergunte como pode ajudar.
@@ -3309,7 +3311,16 @@ function handleInboundWhatsAppMessage(
     contacts?: Array<{ profile?: { name?: string }; referral?: Record<string, unknown> }>;
   },
   msg: Record<string, unknown>
-): { status: 'processed' | 'duplicate' | 'ignored'; attendanceId?: string } {
+): {
+  status: 'processed' | 'duplicate' | 'ignored';
+  attendanceId?: string;
+  // Sinaliza quando backgroundTasks foi alterado SEM mudar de tamanho (ex.: payload
+  // de uma tarefa pendente atualizado com a mensagem mais recente) — o chamador
+  // transacional só grava backgroundTasks de volta no Firestore quando o tamanho do
+  // array muda OU quando este flag vier true; sem isso, uma mutação em memória como
+  // essa seria descartada silenciosamente ao final da transação.
+  backgroundTasksMutatedInPlace?: boolean;
+} {
   const externalMessageId = msg.id as string | undefined;
   const fromPhone = msg.from as string | undefined;
   if (!externalMessageId || !fromPhone) return { status: 'ignored' };
@@ -3465,30 +3476,57 @@ function handleInboundWhatsAppMessage(
     externalMessageId,
   });
 
+  let backgroundTasksMutatedInPlace = false;
   const autoReply = store.settings.carlaAutoReply;
   const isPaused = autoReply?.pausedConversationIds?.includes(attendance.id);
   if (autoReply?.enabled && !isPaused) {
-    // Payload mínimo de propósito — o contexto completo (conversa, dados já
-    // coletados, se há preço homologado) é recarregado FRESCO na hora de
-    // executar (ver executeBackgroundTask, case 'responder_whatsapp_com_ia'),
-    // nunca congelado aqui no momento do webhook.
-    createBackgroundTask(store, {
-      type: 'responder_whatsapp_com_ia',
-      agentId: 'carla_atendimento',
-      action: `Responder mensagem de ${attendance.clientName} via WhatsApp (com IA)`,
-      authorization: 'Resposta automática autorizada em Configurações > Atendimento automático da Carla',
-      scheduledFor: new Date().toISOString(),
-      relatedOrderId: attendance.id,
-      idempotencyKey: `wa-reply-${externalMessageId}`,
-      payload: {
+    // Se o cliente manda várias mensagens em sequência rápida (ex.: "Oi" e "Boa noite"
+    // com poucos segundos de diferença), cada uma chega como um webhook separado — sem
+    // esta checagem, cada uma virava sua própria BackgroundTask, e o agendador processava
+    // as duas quase juntas, gerando DUAS respostas da Carla quase repetidas pro cliente
+    // (confirmado em produção: respostas em duplicata gerando a impressão de bot quebrado).
+    // Se já existe uma tarefa deste tipo ainda não executada para o MESMO atendimento,
+    // não cria outra — só atualiza qual é a mensagem mais recente, porque a tarefa
+    // pendente recarrega o histórico completo (incluindo esta mensagem) na hora de
+    // executar, então uma resposta só já cobre as mensagens acumuladas.
+    if (!Array.isArray(store.backgroundTasks)) store.backgroundTasks = [];
+    const pendingReplyTask = store.backgroundTasks.find(
+      (t) =>
+        t.type === 'responder_whatsapp_com_ia' &&
+        t.relatedOrderId === attendance.id &&
+        t.status === 'na_fila'
+    );
+    if (pendingReplyTask) {
+      pendingReplyTask.payload = {
+        ...(pendingReplyTask.payload || {}),
         to: fromPhone,
         attendanceId: attendance.id,
         inboundText: text,
-      },
-    });
+      };
+      backgroundTasksMutatedInPlace = true;
+    } else {
+      // Payload mínimo de propósito — o contexto completo (conversa, dados já
+      // coletados, se há preço homologado) é recarregado FRESCO na hora de
+      // executar (ver executeBackgroundTask, case 'responder_whatsapp_com_ia'),
+      // nunca congelado aqui no momento do webhook.
+      createBackgroundTask(store, {
+        type: 'responder_whatsapp_com_ia',
+        agentId: 'carla_atendimento',
+        action: `Responder mensagem de ${attendance.clientName} via WhatsApp (com IA)`,
+        authorization: 'Resposta automática autorizada em Configurações > Atendimento automático da Carla',
+        scheduledFor: new Date().toISOString(),
+        relatedOrderId: attendance.id,
+        idempotencyKey: `wa-reply-${externalMessageId}`,
+        payload: {
+          to: fromPhone,
+          attendanceId: attendance.id,
+          inboundText: text,
+        },
+      });
+    }
   }
 
-  return { status: 'processed', attendanceId: attendance.id };
+  return { status: 'processed', attendanceId: attendance.id, backgroundTasksMutatedInPlace };
 }
 
 // Mantém só os registros mais recentes do diagnóstico de webhook — nunca guarda
@@ -4433,6 +4471,7 @@ async function claimWhatsAppMessagesTransactionally(
 
       let messagesProcessed = 0;
       let messagesDuplicated = 0;
+      let backgroundTasksMutatedInPlace = false;
       const attendanceIdsTouched = new Set<string>();
       const newMessages: AgentChatMessage[] = [];
       const dedupWrites: Array<{ externalMessageId: string; attendanceId?: string; chatMessageId: string }> = [];
@@ -4445,6 +4484,7 @@ async function claimWhatsAppMessagesTransactionally(
         }
         const beforeLength = carlaChatMessages.length;
         const result = handleInboundWhatsAppMessage(workingStore, value, msg);
+        if (result.backgroundTasksMutatedInPlace) backgroundTasksMutatedInPlace = true;
         if (result.status === 'processed') {
           messagesProcessed++;
           if (result.attendanceId) attendanceIdsTouched.add(result.attendanceId);
@@ -4506,7 +4546,13 @@ async function claimWhatsAppMessagesTransactionally(
         });
       }
       const finalBackgroundTasks = workingStore.backgroundTasks || [];
-      if (finalBackgroundTasks.length !== freshBackgroundTasks.length) {
+      // backgroundTasksMutatedInPlace cobre o caso de uma tarefa EXISTENTE sendo
+      // atualizada (ex.: payload.inboundText trocado pra mensagem mais recente, ver
+      // handleInboundWhatsAppMessage) — o array não muda de tamanho nesse caso, então
+      // só comparar o length deixaria essa mutação se perder ao final da transação.
+      const backgroundTasksChanged =
+        finalBackgroundTasks.length !== freshBackgroundTasks.length || backgroundTasksMutatedInPlace;
+      if (backgroundTasksChanged) {
         // Só a chave backgroundTasks do documento único — nunca settings,
         // juliaData, etc., que não foram lidos nesta transação e não devem
         // ser tocados por ela (outras rotas cuidam deles pelo caminho
@@ -4520,7 +4566,7 @@ async function claimWhatsAppMessagesTransactionally(
         attendanceIdsTouched: Array.from(attendanceIdsTouched),
         touchedAttendances: workingStore.attendances.filter((a) => attendanceIdsTouched.has(a.id)),
         newMessages,
-        backgroundTasksChanged: finalBackgroundTasks.length !== freshBackgroundTasks.length,
+        backgroundTasksChanged,
         backgroundTasks: finalBackgroundTasks,
       };
     });
