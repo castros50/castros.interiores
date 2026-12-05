@@ -17,13 +17,25 @@ const MATERIAL_NAME_STOPWORDS = new Set([
   'de', 'da', 'do', 'das', 'dos', 'com', 'ou', 'e', 'em', 'a', 'o', 'para', 'sem',
 ]);
 
+// Singular/plural naive (só pra comparação, nunca pra exibição): "grampos" e
+// "grampo" são a mesma palavra pro usuário, mas token por token não batiam —
+// achado real: "Grampos de fixação" (material procurado) tinha zero palavras
+// em comum com "Grampo Estrutural 14/50..." (item real já cadastrado), porque
+// "grampos" ≠ "grampo" como string exata, então não sugeria nada, mesmo
+// existindo o item certo no catálogo.
+function singularize(token: string): string {
+  if (token.length > 3 && token.endsWith('s')) return token.slice(0, -1);
+  return token;
+}
+
 export function tokenizeMaterialName(name: string): string[] {
   return name
     .toLowerCase()
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '') // remove acentos pra "nálon" bater com "nylon"-like variações
     .split(/[^a-z0-9]+/)
-    .filter((token) => token.length > 2 && !MATERIAL_NAME_STOPWORDS.has(token));
+    .filter((token) => token.length > 2 && !MATERIAL_NAME_STOPWORDS.has(token))
+    .map(singularize);
 }
 
 // Agrupa unidades de medida equivalentes (ex.: "m", "metro", "metros
