@@ -10357,9 +10357,10 @@ Para cada área:
       // automático (resolveMaterialCatalogLink) continua existindo como rede de
       // segurança depois, mas sem o catálogo aqui a IA nem tenta usar os nomes
       // certos pra começo de conversa.
+      const truncate = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}…` : s);
       const catalogLines = store.materials
-        .slice(0, 120)
-        .map((m) => `- ${m.name}${m.specification ? ` (${m.specification})` : ''} | unidade: ${m.unit}`)
+        .slice(0, 80)
+        .map((m) => `- ${m.name}${m.specification ? ` (${truncate(m.specification, 60)})` : ''} | unidade: ${m.unit}`)
         .join('\n');
 
       const briefingContext = `
