@@ -55,6 +55,7 @@ import {
 import { CameraModal } from './CameraModal';
 import { ResilientImage, PhotoLightboxModal, ZoomIn } from './ResilientImage';
 import { AttendanceClosurePanel } from './AttendanceClosurePanel';
+import { MaterialCatalogLinkBadge } from './MaterialCatalogLinkBadge';
 
 interface AttendanceWorkspaceProps {
   attendance: AttendanceRecord;
@@ -3083,6 +3084,22 @@ export const AttendanceWorkspace: React.FC<AttendanceWorkspaceProps> = ({
                                 });
                               }}
                               className="w-20 text-right rounded border border-[#D6CFC5] px-2 py-1 text-xs tabular-nums placeholder:text-amber-800 placeholder:font-medium"
+                            />
+                            <MaterialCatalogLinkBadge
+                              catalogLinkStatus={item.catalogLinkStatus}
+                              catalogItemId={item.materialCatalogItemId}
+                              candidateCatalogItemIds={item.candidateCatalogItemIds}
+                              materialsCatalog={materialsCatalog}
+                              onConfirmLink={(catalogItemId) => {
+                                const catalogItem = materialsCatalog.find((m) => m.id === catalogItemId);
+                                handleUpdateMaterialsListItem(item.id, {
+                                  materialCatalogItemId: catalogItemId,
+                                  catalogLinkStatus: 'vinculado',
+                                  candidateCatalogItemIds: undefined,
+                                  unitCostCents: catalogItem?.unitCostCents ?? item.unitCostCents,
+                                  priceStatus: catalogItem ? 'Confirmado' : item.priceStatus,
+                                });
+                              }}
                             />
                           </td>
                           <td className="py-2 px-3 text-center">

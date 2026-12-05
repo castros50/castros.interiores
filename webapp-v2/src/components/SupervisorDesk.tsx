@@ -195,6 +195,10 @@ export const SupervisorDesk: React.FC<SupervisorDeskProps> = ({
   // atendimentos já carregados (sem fetch extra): Helena precisa ver onde o
   // processo está travado, mesmo depois do atendimento comercial encerrado.
   const closurePendencies = attendances.filter((a) => a.closurePendency && !a.closure);
+  // Matéria-prima sem vínculo real com o catálogo (ver resolveMaterialCatalogLink
+  // em server.ts) — nunca deixa o pedido de compra seguir com preço inventado;
+  // Mila precisa cadastrar o item real ou confirmar a correspondência.
+  const materialCatalogPendencies = attendances.filter((a) => a.materialCatalogPendency);
   const postSalePendencies = attendances.filter((a) => {
     const stage = deriveFulfillmentStage(a);
     return stage != null && stage !== 'concluido';
@@ -1831,6 +1835,33 @@ export const SupervisorDesk: React.FC<SupervisorDeskProps> = ({
                         {a.attendanceNumber} — {a.clientName}
                       </p>
                       <p className="text-amber-900 mt-0.5">{a.closurePendency!.reason}</p>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <h4 className="text-xs font-bold text-[#9A7138] uppercase mb-2 mt-5">
+                Matéria-Prima Não Cadastrada — Revisão da Mila ({materialCatalogPendencies.length})
+              </h4>
+              {materialCatalogPendencies.length === 0 ? (
+                <p className="text-xs text-[#6B6257]">Nenhum pedido de compra bloqueado por falta de vínculo com o catálogo.</p>
+              ) : (
+                <div className="space-y-2">
+                  {materialCatalogPendencies.map((a) => (
+                    <button
+                      key={a.id}
+                      type="button"
+                      onClick={() => handleOpenAttendance?.(a.id)}
+                      className="w-full text-left bg-red-50 border border-red-200 rounded-lg p-3 text-xs hover:bg-red-100"
+                    >
+                      <p className="font-bold text-[#181512]">
+                        {a.attendanceNumber} — {a.clientName}
+                      </p>
+                      <ul className="text-red-900 mt-0.5 list-disc pl-4">
+                        {a.materialCatalogPendency!.blockingItems.map((item, i) => (
+                          <li key={i}>{item}</li>
+                        ))}
+                      </ul>
                     </button>
                   ))}
                 </div>

@@ -107,6 +107,127 @@ export function findBestCatalogMatch(
   return bestMatch;
 }
 
+export type CatalogLinkStatusResult = 'vinculado' | 'pendente_selecao' | 'pendente_cadastro';
+
+export interface CatalogLinkResolution {
+  status: CatalogLinkStatusResult;
+  catalogItemId?: string;
+  candidateCatalogItemIds?: string[];
+}
+
+// Distância de Levenshtein simples — só usada pra achar candidatos por
+// "parecença" (sinônimo/grafia alternativa, ex.: "Corvino" vs "Courvin"),
+// nunca pra provar equivalência (ver isFuzzyTokenMatch).
+function levenshteinDistance(a: string, b: string): number {
+  const dp: number[][] = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+  for (let i = 0; i <= a.length; i++) dp[i][0] = i;
+  for (let j = 0; j <= b.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      dp[i][j] =
+        a[i - 1] === b[j - 1]
+          ? dp[i - 1][j - 1]
+          : 1 + Math.min(dp[i - 1][j - 1], dp[i - 1][j], dp[i][j - 1]);
+    }
+  }
+  return dp[a.length][b.length];
+}
+
+// Duas palavras "parecidas o bastante" pra sugerir (nunca pra provar) que são
+// a mesma coisa — ex.: "corvino" (grafia popular) vs "courvin" (nome real do
+// material) não compartilham nenhum token exato, mas a distância de edição é
+// pequena. Tokens curtos demais (<4 letras) não entram nessa comparação: o
+// risco de falso positivo é alto demais pra uma palavra tipo "pes"/"cor".
+function isFuzzyTokenMatch(a: string, b: string): boolean {
+  if (a === b) return false; // igualdade exata já conta como match forte, não "parecido"
+  const maxLen = Math.max(a.length, b.length);
+  if (maxLen < 4) return false;
+  return levenshteinDistance(a, b) <= Math.max(1, Math.round(maxLen * 0.3));
+}
+
+// Resolução formal do vínculo de um material com o catálogo real — usada por
+// Pedro (reforma) e Lucas (fabricação) antes de qualquer preço entrar no
+// orçamento. Dois níveis de evidência, nunca misturados:
+// - Palavra EXATA em comum (já considerando singular/plural) — se só um item
+//   do catálogo tem a pontuação mais alta, vincula sozinho ('vinculado').
+// - Só palavra PARECIDA (sinônimo/grafia alternativa, sem nenhuma palavra
+//   exata em comum) — a regra é explícita: "sinônimo ajuda a localizar, mas
+//   não comprova equivalência", então isso NUNCA vincula sozinho, mesmo
+//   havendo um candidato só; sempre vira 'pendente_selecao' pra confirmação
+//   humana.
+// Sem nenhum candidato (exato ou parecido) com unidade compatível, devolve
+// 'pendente_cadastro' — nunca inventa um vínculo.
+export function resolveMaterialCatalogLink(
+  materialName: string | undefined,
+  catalog: MaterialCatalogItem[],
+  unitHint?: string
+): CatalogLinkResolution {
+  const materialTokens = tokenizeMaterialName(materialName || '');
+  if (materialTokens.length === 0) return { status: 'pendente_cadastro' };
+
+  const requiredUnitGroup = normalizeUnitGroup(unitHint);
+  // Token com dígito (ex.: "d26", "27cm", "300", "1450") é tratado como
+  // especificação técnica, não descrição genérica. Achado real: "Espuma D26"
+  // (densidade que não existe no catálogo) estava virando "pendente_seleção"
+  // com todas as espumas D28/D33/D45 como candidatas, só porque compartilham
+  // a palavra genérica "espuma" — mas "d26" não bate (nem exato, nem parecido)
+  // com "d28"/"d33"/"d45" de nenhuma delas: é um conflito de especificação, não
+  // uma informação ausente. Por isso, se a consulta tem algum token numérico
+  // e um item do catálogo não tem correspondência (exata ou parecida) pra
+  // TODOS eles, esse item é descartado — não vira candidato de jeito nenhum.
+  const specTokens = materialTokens.filter((t) => /\d/.test(t));
+
+  // Evidência "forte" (vínculo automático) exige 100% das palavras da consulta
+  // batendo exatamente com o item do catálogo. Uma palavra só (mesmo que seja a
+  // única da consulta) nunca basta quando junto com outras no mesmo item —
+  // ver regra 3: sinônimo/coincidência parcial não comprova equivalência.
+  const strongScored: Array<{ item: MaterialCatalogItem; score: number }> = [];
+  const weakCandidates: MaterialCatalogItem[] = [];
+
+  for (const item of catalog) {
+    if (requiredUnitGroup) {
+      const itemUnitGroup = normalizeUnitGroup(item.consumptionUnit || item.unit);
+      if (itemUnitGroup && itemUnitGroup !== requiredUnitGroup) continue;
+    }
+    const catalogTokens = Array.from(new Set(tokenizeMaterialName(item.name)));
+
+    const hasConflictingSpec = specTokens.some(
+      (st) => !catalogTokens.some((ct) => st === ct || isFuzzyTokenMatch(st, ct))
+    );
+    if (hasConflictingSpec) continue;
+
+    const exactOverlap = materialTokens.filter((t) => catalogTokens.includes(t)).length;
+    const isFullMatch = exactOverlap > 0 && exactOverlap === materialTokens.length;
+    if (isFullMatch) {
+      strongScored.push({ item, score: exactOverlap });
+      continue;
+    }
+    const hasFuzzyMatch = materialTokens.some((mt) => catalogTokens.some((ct) => isFuzzyTokenMatch(mt, ct)));
+    if (exactOverlap > 0 || hasFuzzyMatch) weakCandidates.push(item);
+  }
+
+  if (strongScored.length > 0) {
+    const topScore = Math.max(...strongScored.map((s) => s.score));
+    const topCandidates = strongScored.filter((s) => s.score === topScore);
+    if (topCandidates.length === 1) {
+      return { status: 'vinculado', catalogItemId: topCandidates[0].item.id };
+    }
+    return {
+      status: 'pendente_selecao',
+      candidateCatalogItemIds: topCandidates.map((c) => c.item.id),
+    };
+  }
+
+  if (weakCandidates.length > 0) {
+    return {
+      status: 'pendente_selecao',
+      candidateCatalogItemIds: weakCandidates.map((c) => c.id),
+    };
+  }
+
+  return { status: 'pendente_cadastro' };
+}
+
 export interface CategoryCostBreakdown {
   category: BudgetLineCategory;
   subtotalCents: number;

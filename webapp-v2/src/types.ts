@@ -1173,6 +1173,12 @@ export interface AttendanceRecord {
   // prazo/tentativas configurados — nunca encerra sozinha; só avisa o
   // responsável pra decidir (ver seção 3 do autoAdvanceAttendances).
   closurePendency?: { reason: string; flaggedAt: string };
+  // Bloqueio do orçamento/pedido de compra por matéria-prima sem vínculo real
+  // com o catálogo (ver resolveMaterialCatalogLink/validateMaterialsCatalogLinks
+  // em server.ts) — "Matéria-prima não cadastrada — revisão da Mila". Nunca
+  // deixa o item seguir pro pedido de compra com preço inventado; some
+  // sozinho assim que o vínculo for resolvido (seleção manual ou cadastro).
+  materialCatalogPendency?: { reason: string; blockingItems: string[]; flaggedAt: string };
 }
 
 export type RawMaterialCategory =
@@ -1271,12 +1277,30 @@ export type ReformMaterialQuantityStatus =
 
 export type ReformMaterialPriceStatus = 'Confirmado' | 'A cotar';
 
+// ============================================================================
+// VÍNCULO COM O CATÁLOGO DE MATÉRIA-PRIMA — nunca um preço/medida inventado
+// por IA ou texto livre entra no orçamento sem vir de um registro real do
+// catálogo (ver src/utils/calculations.ts, resolveMaterialCatalogLink, e as
+// validações de servidor em server.ts que bloqueiam salvar/aprovar sem isto).
+// 'vinculado': exatamente um item do catálogo compatível (nome + unidade)
+// encontrado — materialCatalogItemId/materialId aponta pra ele.
+// 'pendente_selecao': dois ou mais itens igualmente compatíveis — nunca
+// escolhido sozinho, precisa de confirmação humana (candidateCatalogItemIds).
+// 'pendente_cadastro': nenhum item compatível no catálogo — vira pendência
+// "Matéria-prima não cadastrada — revisão da Mila", nunca inventa preço.
+// ============================================================================
+export type CatalogLinkStatus = 'vinculado' | 'pendente_selecao' | 'pendente_cadastro';
+
 export interface ReformMaterialListItem {
   id: string;
   component: string; // Ex: Assento, Encosto, Braço esquerdo
   reuseComponentType?: ReuseComponentType;
   sourceReuseItemId?: string; // id do ReuseEvaluationItem que originou esta linha, quando houver
-  materialCatalogItemId?: string; // vínculo opcional ao catálogo de matérias-primas
+  materialCatalogItemId?: string; // vínculo ao catálogo de matérias-primas
+  // Resultado da tentativa automática de vínculo (ver resolveMaterialCatalogLink) —
+  // ausente = ainda não resolvido (ex.: item sem especificação concreta ainda).
+  catalogLinkStatus?: CatalogLinkStatus;
+  candidateCatalogItemIds?: string[]; // só preenchido quando catalogLinkStatus === 'pendente_selecao'
   materialName: string;
   specification?: string;
   justification: string; // por que este material é necessário (derivado da proposta/revisão do responsável)
@@ -2284,7 +2308,9 @@ export interface ManufacturingComponent {
 
 export interface ManufacturingMaterialRequirement {
   id: string;
-  materialId?: string;
+  materialId?: string; // vínculo ao catálogo real de matérias-primas (ver CatalogLinkStatus)
+  catalogLinkStatus?: CatalogLinkStatus;
+  candidateMaterialIds?: string[]; // só preenchido quando catalogLinkStatus === 'pendente_selecao'
   materialCode?: string;
   code?: string;
   materialName?: string;

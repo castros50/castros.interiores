@@ -210,6 +210,7 @@ import {
   DEFAULT_COMPANY_TIME_ZONE,
   CLOSURE_ONLY_NEGOTIATION_RESULTS,
 } from './src/utils/attendanceLifecycle.ts';
+import { resolveMaterialCatalogLink, CatalogLinkResolution } from './src/utils/calculations.ts';
 import { INSPECTION_COMPONENT_LABELS, INSPECTION_MARKING_LABELS } from './src/types.ts';
 import { FURNITURE_AREAS, REUSE_COMPONENTS } from './src/types.ts';
 import {
@@ -474,6 +475,79 @@ function isAttendanceReadyForTechnicalHandoff(attendance: AttendanceRecord): {
   return { ready: missingFields.length === 0, missingFields };
 }
 
+// Validação obrigatória de vínculo com o catálogo real — roda no SERVIDOR,
+// antes de qualquer pedido de compra (Pedro ou Lucas) ser montado. Uma
+// instrução no prompt da IA não basta (a IA já é instruída a nunca inventar
+// preço, mas nada no servidor impedia um item sem vínculo real de seguir
+// pro pedido de compra mesmo assim). Bloqueia quando o item tem impacto real
+// de custo (quantidade a comprar > 0, OU já tem preço definido) mas não tem
+// um id real do catálogo — isto cobre tanto um item nunca resolvido quanto
+// um preço digitado manualmente sem nunca ter sido vinculado.
+interface MaterialLinkCheckItem {
+  label: string;
+  catalogItemId?: string;
+  purchaseQuantity?: number | null;
+  unitCostCents?: number | null;
+  catalogLinkStatus?: CatalogLinkResolution['status'];
+}
+
+function validateMaterialsCatalogLinks(items: MaterialLinkCheckItem[]): string[] {
+  const blocking: string[] = [];
+  for (const it of items) {
+    const hasCostImpact = (it.purchaseQuantity ?? 0) > 0 || it.unitCostCents != null;
+    if (!hasCostImpact) continue;
+    if (it.catalogItemId) continue; // vínculo real presente — ok
+    const reason =
+      it.catalogLinkStatus === 'pendente_selecao'
+        ? 'aguardando seleção entre itens candidatos do catálogo'
+        : 'matéria-prima não cadastrada — revisão da Mila';
+    blocking.push(`${it.label}: ${reason}`);
+  }
+  return blocking;
+}
+
+// Registra a pendência de forma visível e encaminha pra Mila (responsável por
+// compras e financeiro) — nunca só um erro engolido silenciosamente pela
+// varredura automática. Idempotente de verdade: se a pendência já está
+// registrada com exatamente os mesmos itens bloqueando, não repete o log nem
+// tenta de novo o handoff a cada minuto que a varredura automática rodar —
+// só atualiza/registra quando algo realmente mudou (itens bloqueando
+// diferentes, ex.: um a mais ou um a menos).
+function flagMaterialCatalogPendency(
+  store: PersistentStore,
+  attendance: AttendanceRecord,
+  fromDesk: DepartmentId,
+  blockingItems: string[]
+): void {
+  const alreadyFlaggedSame =
+    attendance.materialCatalogPendency &&
+    attendance.materialCatalogPendency.blockingItems.join('|') === blockingItems.join('|');
+  if (alreadyFlaggedSame) return;
+
+  const now = new Date().toISOString();
+  attendance.materialCatalogPendency = {
+    reason: 'Matéria-prima não cadastrada — revisão da Mila',
+    blockingItems,
+    flaggedAt: now,
+  };
+  attendance.auditHistory.unshift({
+    id: `log-${Date.now()}`,
+    timestamp: now,
+    actor: 'Sistema (validação de catálogo)',
+    stage: 'Vínculo com o Catálogo',
+    action: 'Pedido de compra bloqueado — matéria-prima sem vínculo real com o catálogo',
+    details: blockingItems.join('; '),
+  });
+  createOrderHandoff(store, attendance, {
+    fromDesk,
+    toDesk: 'mila_financeiro',
+    reason: 'Matéria-prima não cadastrada — revisão da Mila.',
+    completedSummary: `${blockingItems.length} item(ns) sem vínculo válido com o catálogo real.`,
+    pendingItems: blockingItems,
+    nextActionExpected: 'Cadastrar o material no catálogo ou confirmar a correspondência real do item pendente.',
+  });
+}
+
 // Monta e envia o PurchaseRequestPackage da última lista de materiais pra Ana —
 // extraído de POST /api/attendances/:id/purchase-requests pra ser chamado tanto
 // pelo clique humano (rota) quanto automaticamente pela varredura em
@@ -496,6 +570,24 @@ function createPurchaseRequestForLatestMaterialsList(
         'Nenhuma lista de materiais preparada ainda. Prepare a lista de materiais antes de enviar o pedido de compra.',
     };
   }
+
+  const blockingItems = validateMaterialsCatalogLinks(
+    latestList.items.map((it) => ({
+      label: `${it.component} (${it.materialName})`,
+      catalogItemId: it.materialCatalogItemId,
+      purchaseQuantity: it.purchaseQuantity,
+      unitCostCents: it.unitCostCents,
+      catalogLinkStatus: it.catalogLinkStatus,
+    }))
+  );
+  if (blockingItems.length > 0) {
+    flagMaterialCatalogPendency(store, attendance, 'pedro_avaliacao', blockingItems);
+    return {
+      ok: false,
+      errorMessage: `Pedido de compra bloqueado — matéria-prima não cadastrada ou sem vínculo confirmado com o catálogo: ${blockingItems.join('; ')}`,
+    };
+  }
+  attendance.materialCatalogPendency = undefined;
 
   const now = new Date().toISOString();
   const pendingQuantities = latestList.items
@@ -578,6 +670,24 @@ function createPurchaseRequestForManufacturingProject(
   if (!plan || materials.length === 0) {
     return { ok: false, errorMessage: 'Nenhum material cadastrado na ficha técnica de fabricação ainda.' };
   }
+
+  const blockingItems = validateMaterialsCatalogLinks(
+    materials.map((m) => ({
+      label: `${m.code || m.materialCode || m.id} (${m.materialName || m.name || 'material'})`,
+      catalogItemId: m.materialId,
+      purchaseQuantity: m.toPurchaseQuantity ?? m.totalRequired ?? m.totalOrderRequirement,
+      unitCostCents: m.unitCostCents,
+      catalogLinkStatus: m.catalogLinkStatus,
+    }))
+  );
+  if (blockingItems.length > 0) {
+    flagMaterialCatalogPendency(store, attendance, 'lucas_projetos', blockingItems);
+    return {
+      ok: false,
+      errorMessage: `Pedido de compra bloqueado — matéria-prima não cadastrada ou sem vínculo confirmado com o catálogo: ${blockingItems.join('; ')}`,
+    };
+  }
+  attendance.materialCatalogPendency = undefined;
 
   const now = new Date().toISOString();
   const pendingQuantities = materials
@@ -4724,6 +4834,61 @@ function autoAdvanceAttendances(store: PersistentStore): string[] {
     }
   }
 
+  // 6. Sinaliza retroativamente orçamentos já existentes com matéria-prima
+  //    genérica/sem vínculo real com o catálogo — nunca mexe no valor em si
+  //    (preço/quantidade continuam exatamente como estavam, inclusive em
+  //    listas já "Lista aprovada"/planos "Liberado pelo responsável": isto só
+  //    LÊ e sinaliza, nunca sobrescreve um orçamento já aprovado). Cobre tanto
+  //    atendimentos antigos (criados antes desta validação existir) quanto
+  //    qualquer edição manual que tenha digitado preço sem vincular ao
+  //    catálogo. A mesma pendência "Matéria-prima não cadastrada — revisão da
+  //    Mila" usada pelo bloqueio do pedido de compra.
+  for (const attendance of store.attendances) {
+    if (attendance.orderType === 'Fabricação') {
+      const materials = attendance.manufacturingData?.materialRequirements || attendance.manufacturingData?.materials || [];
+      if (materials.length === 0) continue;
+      const blockingItems = validateMaterialsCatalogLinks(
+        materials.map((m) => ({
+          label: `${m.code || m.materialCode || m.id} (${m.materialName || m.name || 'material'})`,
+          catalogItemId: m.materialId,
+          purchaseQuantity: m.toPurchaseQuantity ?? m.totalRequired ?? m.totalOrderRequirement,
+          unitCostCents: m.unitCostCents,
+          catalogLinkStatus: m.catalogLinkStatus,
+        }))
+      );
+      if (blockingItems.length > 0) {
+        const before = attendance.materialCatalogPendency?.blockingItems.join('|');
+        flagMaterialCatalogPendency(store, attendance, 'lucas_projetos', blockingItems);
+        // flagMaterialCatalogPendency muda o store sem passar por nenhuma BackgroundTask —
+        // sem registrar aqui em `logs`, a rota de /api/tasks/process-due só chama
+        // saveStore() quando autoAdvanceLogs não está vazio, e a sinalização se perderia
+        // (idêntico ao bug já corrigido na rota de pedido de compra).
+        if (before !== blockingItems.join('|')) {
+          logs.push(`${attendance.attendanceNumber}: matéria-prima sem vínculo com o catálogo sinalizada para revisão da Mila (fabricação).`);
+        }
+      }
+    } else {
+      const latestList = (attendance.materialsLists || [])[(attendance.materialsLists || []).length - 1];
+      if (!latestList) continue;
+      const blockingItems = validateMaterialsCatalogLinks(
+        latestList.items.map((it) => ({
+          label: `${it.component} (${it.materialName})`,
+          catalogItemId: it.materialCatalogItemId,
+          purchaseQuantity: it.purchaseQuantity,
+          unitCostCents: it.unitCostCents,
+          catalogLinkStatus: it.catalogLinkStatus,
+        }))
+      );
+      if (blockingItems.length > 0) {
+        const before = attendance.materialCatalogPendency?.blockingItems.join('|');
+        flagMaterialCatalogPendency(store, attendance, 'pedro_avaliacao', blockingItems);
+        if (before !== blockingItems.join('|')) {
+          logs.push(`${attendance.attendanceNumber}: matéria-prima sem vínculo com o catálogo sinalizada para revisão da Mila (reforma).`);
+        }
+      }
+    }
+  }
+
   return logs;
 }
 
@@ -5835,10 +6000,65 @@ function normalizeForComponentMatch(text: string): string {
     .replace(/[̀-ͯ]/g, '');
 }
 
+// Unidade comercial típica de cada componente de reaproveitamento — usada só
+// como pista pra resolução de catálogo (resolveMaterialCatalogLink), nunca
+// pra calcular quantidade sozinha. Sem isso, todo item nascia com unit:'un'
+// genérico, o que FAZIA a checagem de unidade do resolver ignorar madeira/
+// tecido/espuma reais vendidos por metro/m² (unidade desconhecida não filtra
+// candidato — mas também não ajuda a descartar o errado).
+const REUSE_COMPONENT_DEFAULT_UNIT: Record<ReuseComponentType, string> = {
+  Madeira: 'metros',
+  Pés: 'un',
+  Ferragens: 'un',
+  Mecanismos: 'un',
+  Molas: 'un',
+  Percintas: 'metros',
+  Espumas: 'm2',
+  Enchimentos: 'm2',
+  Revestimento: 'metros',
+  'Zíperes e acabamentos': 'un',
+};
+
+// Aplica a resolução de catálogo (ver resolveMaterialCatalogLink) a um item
+// da lista de materiais do Pedro — nunca inventa preço: só confirma
+// (priceStatus 'Confirmado') quando o vínculo é inequívoco (status
+// 'vinculado'), puxando o preço REAL do catálogo. Ambíguo ou ausente nunca
+// mexe no preço, que continua "A cotar".
+// `matchText` é a especificação "crua" a comparar com o catálogo — nunca o
+// `item.materialName` decorado (ex.: "Material de reparo — Madeira (Tábua de
+// Pinus tratado)"), porque palavras do próprio rótulo ("material", "reparo",
+// o nome do componente "madeira") entram na pontuação de sobreposição e
+// inflam por engano a pontuação de itens genéricos do catálogo. Sem
+// `matchText`, cai de volta no materialName (free-text já vem "crua").
+function applyCatalogResolutionToReformItem(
+  item: ReformMaterialListItem,
+  catalog: MaterialCatalogItem[],
+  matchText?: string
+): void {
+  const resolution: CatalogLinkResolution = resolveMaterialCatalogLink(matchText ?? item.materialName, catalog, item.unit);
+  item.catalogLinkStatus = resolution.status;
+  if (resolution.status === 'vinculado' && resolution.catalogItemId) {
+    item.materialCatalogItemId = resolution.catalogItemId;
+    item.candidateCatalogItemIds = undefined;
+    const catalogItem = catalog.find((m) => m.id === resolution.catalogItemId);
+    if (catalogItem) {
+      item.unitCostCents = catalogItem.unitCostCents;
+      item.priceStatus = 'Confirmado';
+    }
+  } else if (resolution.status === 'pendente_selecao') {
+    item.candidateCatalogItemIds = resolution.candidateCatalogItemIds;
+    item.materialCatalogItemId = undefined;
+  } else {
+    item.candidateCatalogItemIds = undefined;
+    item.materialCatalogItemId = undefined;
+  }
+}
+
 function deriveMaterialsListItems(
   attendance: AttendanceRecord,
   proposal: ReformProposal,
-  tier: ProposalTier
+  tier: ProposalTier,
+  materialsCatalog: MaterialCatalogItem[]
 ): ReformMaterialListItem[] {
   const now = new Date().toISOString();
   const items: ReformMaterialListItem[] = [];
@@ -5878,7 +6098,7 @@ function deriveMaterialsListItems(
       materialName = `${reuseItem.component} — decisão pendente`;
     }
 
-    items.push({
+    const newReuseItem: ReformMaterialListItem = {
       id: `matitem-reuse-${reuseItem.id}`,
       component: reuseItem.component,
       reuseComponentType: reuseItem.component,
@@ -5886,7 +6106,7 @@ function deriveMaterialsListItems(
       materialName,
       justification: reuseItem.requiredRecovery || reuseItem.expectedCostEffect || reuseItem.condition,
       componentStatus,
-      unit: 'un',
+      unit: REUSE_COMPONENT_DEFAULT_UNIT[reuseItem.component] || 'un',
       consumptionQuantity,
       purchaseQuantity,
       quantitySource: 'informado_oficina',
@@ -5895,7 +6115,17 @@ function deriveMaterialsListItems(
       priceStatus: 'A cotar',
       createdAt: now,
       updatedAt: now,
-    });
+    };
+    // Só tenta vincular ao catálogo quando há uma necessidade real de compra
+    // (reparo/substituição) — "peça original candidata a reaproveitamento" e
+    // "decisão pendente" ainda não têm nenhum material concreto pra procurar.
+    if (componentStatus === 'Reparado' || componentStatus === 'Substituído') {
+      // spec vazio = nenhuma especificação real informada ainda; não cai pro rótulo
+      // decorado (que só tem o nome do componente), então vira pendente_cadastro em
+      // vez de arriscar um "match" por puro acaso de palavra genérica.
+      applyCatalogResolutionToReformItem(newReuseItem, materialsCatalog, spec || '');
+    }
+    items.push(newReuseItem);
   }
 
   const freeTextGroups: Array<{
@@ -5935,7 +6165,7 @@ function deriveMaterialsListItems(
       }
 
       const isKeep = group.status === 'Reaproveitado';
-      items.push({
+      const newFreeTextItem: ReformMaterialListItem = {
         id: `matitem-${tier}-${group.key}-${idx}`,
         component: text,
         materialName: text,
@@ -5950,7 +6180,11 @@ function deriveMaterialsListItems(
         priceStatus: 'A cotar',
         createdAt: now,
         updatedAt: now,
-      });
+      };
+      if (!isKeep) {
+        applyCatalogResolutionToReformItem(newFreeTextItem, materialsCatalog);
+      }
+      items.push(newFreeTextItem);
     });
   }
 
@@ -6087,7 +6321,10 @@ function buildComponentsFromReuseItems(attendance: AttendanceRecord): Manufactur
   });
 }
 
-function buildMaterialsFromReformList(list: ReformMaterialsList): ManufacturingMaterialRequirement[] {
+function buildMaterialsFromReformList(
+  list: ReformMaterialsList,
+  materialsCatalog: MaterialCatalogItem[]
+): ManufacturingMaterialRequirement[] {
   return list.items.map((item) => {
     const totalCostCents =
       item.unitCostCents != null && item.purchaseQuantity != null
@@ -6097,10 +6334,21 @@ function buildMaterialsFromReformList(list: ReformMaterialsList): ManufacturingM
       item.physicalStockAtCreation != null && item.reservedForThisOrder != null
         ? Math.max(0, item.physicalStockAtCreation - item.reservedForThisOrder)
         : undefined;
+    // Propaga o VÍNCULO real com o catálogo já resolvido pelo Pedro (ver
+    // applyCatalogResolutionToReformItem) — bug real corrigido aqui: antes,
+    // nem materialId (campo que o resto do código usa pra reconhecer o
+    // vínculo) era preenchido, e materialCode/code recebiam o ID interno do
+    // catálogo em vez do código real do item (ex.: "MAD-EUC-25").
+    const catalogItem = item.materialCatalogItemId
+      ? materialsCatalog.find((m) => m.id === item.materialCatalogItemId)
+      : undefined;
     return {
       id: `mr-${item.id}`,
-      materialCode: item.materialCatalogItemId,
-      code: item.materialCatalogItemId,
+      materialId: item.materialCatalogItemId,
+      catalogLinkStatus: item.catalogLinkStatus,
+      candidateMaterialIds: item.candidateCatalogItemIds,
+      materialCode: catalogItem?.code,
+      code: catalogItem?.code,
       materialName: item.materialName,
       name: item.materialName,
       category: 'Material',
@@ -8003,7 +8251,7 @@ async function startServer() {
       }
 
       const now = new Date().toISOString();
-      const derivedItems = deriveMaterialsListItems(attendance, proposal, tier);
+      const derivedItems = deriveMaterialsListItems(attendance, proposal, tier, store.materials);
       const existingLists = attendance.materialsLists || [];
       const latest = existingLists[existingLists.length - 1];
       const actor = actorName || attendance.reviewerName || 'Responsável pela avaliação';
@@ -8226,15 +8474,20 @@ Sua tarefa agora é só montar a lista de materiais para compra de uma peça de 
 
       const nextMaterials: ManufacturingMaterialRequirement[] = items.map((it, idx) => {
         const name = String(it.name || `Material ${idx + 1}`);
-        const matchedCatalog = store.materials.find((cat) => {
-          const cn = normalizeName(cat.name);
-          const mn = normalizeName(name);
-          // Guarda contra nome vazio no catálogo (ex.: item cadastrado sem nome ainda):
-          // sem isso, "string.includes('')" é sempre verdadeiro e esse item viraria
-          // "correspondência" de QUALQUER material proposto pela IA.
-          if (!cn || !mn) return false;
-          return cn === mn || cn.includes(mn) || mn.includes(cn);
-        });
+        // Vínculo real com o catálogo (ver resolveMaterialCatalogLink) — nunca um
+        // match por substring ingênuo (achado real: "cn.includes(mn)" deixava
+        // qualquer nome genérico da IA, ex. "Madeira", casar com o primeiro item
+        // do catálogo que contivesse essa palavra, mesmo sendo categoria/medida
+        // diferente, sem nenhuma checagem de unidade nem sinalização de dúvida).
+        const resolution = resolveMaterialCatalogLink(
+          `${name} ${it.specification || ''}`.trim(),
+          store.materials,
+          it.consumptionUnit
+        );
+        const matchedCatalog =
+          resolution.status === 'vinculado'
+            ? store.materials.find((m) => m.id === resolution.catalogItemId)
+            : undefined;
         const prev = previousByName.get(normalizeName(name));
         const qty = Number(it.requiredQuantity) || 0;
         const unitCostCents = matchedCatalog ? matchedCatalog.unitCostCents : null;
@@ -8242,6 +8495,8 @@ Sua tarefa agora é só montar a lista de materiais para compra de uma peça de 
         return {
           id: prev?.id || `matreq-${Date.now()}-${idx}`,
           materialId: matchedCatalog?.id,
+          catalogLinkStatus: resolution.status,
+          candidateMaterialIds: resolution.candidateCatalogItemIds,
           materialCode: matchedCatalog?.code,
           materialName: name,
           name,
@@ -9172,6 +9427,10 @@ Sua tarefa agora é só montar o plano de corte técnico (tecidos e espumas) de 
         actor: actorName || attendance.reviewerName || 'Pedro (Avaliação Técnica)',
       });
       if (!result.ok) {
+        // Mesmo bloqueando o pedido, flagMaterialCatalogPendency já marcou a pendência
+        // (e o handoff pra Mila) no atendimento em memória — sem salvar aqui, essa
+        // sinalização seria perdida e a Mila/Helena nunca veriam o bloqueio.
+        saveStore(store);
         res.status(400).json({ error: result.errorMessage });
         return;
       }
@@ -9427,7 +9686,7 @@ Sua tarefa agora é só montar o plano de corte técnico (tecidos e espumas) de 
         }
 
         const derivedComponents = buildComponentsFromReuseItems(attendance);
-        const derivedMaterials = buildMaterialsFromReformList(latestList);
+        const derivedMaterials = buildMaterialsFromReformList(latestList, store.materials);
 
         if (!existing) {
           attendance.manufacturingData = {
@@ -12275,16 +12534,18 @@ Sua tarefa agora é montar o manual de execução de um produto pronto do catál
         return;
       }
 
-      const normalizeName = (s: string) => s.trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
       const partsList: ReadyMadeProductManualItem[] = rawItems.map((it, idx) => {
-        const itemName = normalizeName(String(it.name || ''));
-        const matched = store.materials.find((cat) => {
-          const catName = normalizeName(cat.name);
-          // Guarda contra nome vazio no catálogo: sem isso, "string.includes('')" é
-          // sempre verdadeiro e um item sem nome cadastrado "casaria" com qualquer peça.
-          if (!catName || !itemName) return false;
-          return catName === itemName || catName.includes(itemName) || itemName.includes(catName);
-        });
+        // Mesmo vínculo real com o catálogo usado por Pedro/Lucas (ver
+        // resolveMaterialCatalogLink) — nunca um match por substring ingênuo.
+        const resolution = resolveMaterialCatalogLink(
+          `${it.name || ''} ${it.specification || ''}`.trim(),
+          store.materials,
+          it.consumptionUnit
+        );
+        const matched =
+          resolution.status === 'vinculado'
+            ? store.materials.find((m) => m.id === resolution.catalogItemId)
+            : undefined;
         return {
           id: `rmi-${Date.now()}-${idx}`,
           name: String(it.name || 'Item'),

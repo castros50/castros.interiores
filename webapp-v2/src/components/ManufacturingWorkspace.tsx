@@ -39,11 +39,12 @@ import {
   PhotoCategory,
   DepartmentId,
 } from '../types';
-import { formatCurrencyBRL, findBestCatalogMatch, formatQuantity } from '../utils/calculations';
+import { formatCurrencyBRL, formatQuantity } from '../utils/calculations';
 import { generateMissingMaterialsPdf } from '../utils/pdfGenerator';
 import { ResilientImage, PhotoLightboxModal } from './ResilientImage';
 import { CameraModal } from './CameraModal';
 import { AttendanceClosurePanel } from './AttendanceClosurePanel';
+import { MaterialCatalogLinkBadge } from './MaterialCatalogLinkBadge';
 
 interface ManufacturingWorkspaceProps {
   attendance: AttendanceRecord;
@@ -1544,13 +1545,6 @@ export const ManufacturingWorkspace: React.FC<ManufacturingWorkspaceProps> = ({
                   <tbody className="divide-y divide-[#EFECE6]">
                     {(project.materials && project.materials.length > 0) ? (
                       project.materials.map((m, idx) => {
-                        // Material já cadastrado no catálogo de compras (Ana) com preço conhecido —
-                        // só sugere (nunca aplica sozinho) quando ainda não há custo manual aqui,
-                        // pra nunca sobrescrever um preço que o responsável já digitou.
-                        const catalogMatch =
-                          m.unitCostCents == null
-                            ? findBestCatalogMatch(m.name, materialsCatalog, m.consumptionUnit || m.unit)
-                            : undefined;
                         return (
                         <tr key={m.id || idx} className="hover:bg-[#FAF8F5]">
                           <td className="p-2.5 font-medium text-[#181512]">{m.name}</td>
@@ -1602,35 +1596,29 @@ export const ManufacturingWorkspace: React.FC<ManufacturingWorkspaceProps> = ({
                               }}
                               className="w-20 px-1.5 py-1 rounded border border-[#D6CFC5] text-right text-xs font-mono"
                             />
-                            {catalogMatch ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const unitCostCents = catalogMatch.unitCostCents;
-                                  const totalReq = m.totalRequired ?? m.requiredPerProduct ?? 0;
-                                  const mats = [...(project.materials || [])];
-                                  mats[idx] = {
-                                    ...m,
-                                    unitCostCents,
-                                    totalCostCents: Math.round(unitCostCents * totalReq),
-                                  };
-                                  handleUpdateProject({ materials: mats });
-                                }}
-                                className="mt-1.5 flex items-center gap-1 rounded-md border border-[#9A7138] bg-[#9A7138]/10 hover:bg-[#9A7138]/20 px-2 py-1 text-[10px] font-semibold text-[#845E2B] whitespace-normal text-left max-w-[9.5rem]"
-                                title={`Fornecedor: ${catalogMatch.supplier}`}
-                              >
-                                <Check className="w-3 h-3 shrink-0" />
-                                <span>
-                                  Usar {formatCurrencyBRL(catalogMatch.unitCostCents)} ({catalogMatch.name}) do catálogo
-                                </span>
-                              </button>
-                            ) : (
-                              m.unitCostCents == null && (
-                                <p className="mt-1 text-[10px] text-[#A8A29E] italic max-w-[9.5rem]">
-                                  Nenhum item parecido no catálogo — cadastre em Ana (Compras) ou digite o preço acima.
-                                </p>
-                              )
-                            )}
+                            <MaterialCatalogLinkBadge
+                              catalogLinkStatus={m.catalogLinkStatus}
+                              catalogItemId={m.materialId}
+                              candidateCatalogItemIds={m.candidateMaterialIds}
+                              materialsCatalog={materialsCatalog}
+                              onConfirmLink={(catalogItemId) => {
+                                const catalogItem = materialsCatalog.find((cat) => cat.id === catalogItemId);
+                                const totalReq = m.totalRequired ?? m.requiredPerProduct ?? 0;
+                                const mats = [...(project.materials || [])];
+                                mats[idx] = {
+                                  ...m,
+                                  materialId: catalogItemId,
+                                  catalogLinkStatus: 'vinculado',
+                                  candidateMaterialIds: undefined,
+                                  unitCostCents: catalogItem?.unitCostCents ?? m.unitCostCents,
+                                  totalCostCents:
+                                    catalogItem?.unitCostCents != null
+                                      ? Math.round(catalogItem.unitCostCents * totalReq)
+                                      : m.totalCostCents,
+                                };
+                                handleUpdateProject({ materials: mats });
+                              }}
+                            />
                           </td>
                           <td className="p-2.5 text-right font-mono font-bold text-[#181512]">
                             {formatCurrencyBRL(m.totalCostCents)}
