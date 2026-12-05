@@ -1600,7 +1600,7 @@ export const ManufacturingWorkspace: React.FC<ManufacturingWorkspaceProps> = ({
                               }}
                               className="w-20 px-1.5 py-1 rounded border border-[#D6CFC5] text-right text-xs font-mono"
                             />
-                            {catalogMatch && (
+                            {catalogMatch ? (
                               <button
                                 type="button"
                                 onClick={() => {
@@ -1614,11 +1614,20 @@ export const ManufacturingWorkspace: React.FC<ManufacturingWorkspaceProps> = ({
                                   };
                                   handleUpdateProject({ materials: mats });
                                 }}
-                                className="block mt-1 text-[10px] text-[#9A7138] hover:underline whitespace-normal text-left max-w-[9rem]"
+                                className="mt-1.5 flex items-center gap-1 rounded-md border border-[#9A7138] bg-[#9A7138]/10 hover:bg-[#9A7138]/20 px-2 py-1 text-[10px] font-semibold text-[#845E2B] whitespace-normal text-left max-w-[9.5rem]"
                                 title={`Fornecedor: ${catalogMatch.supplier}`}
                               >
-                                Usar {formatCurrencyBRL(catalogMatch.unitCostCents)} ({catalogMatch.name}) do catálogo
+                                <Check className="w-3 h-3 shrink-0" />
+                                <span>
+                                  Usar {formatCurrencyBRL(catalogMatch.unitCostCents)} ({catalogMatch.name}) do catálogo
+                                </span>
                               </button>
+                            ) : (
+                              m.unitCostCents == null && (
+                                <p className="mt-1 text-[10px] text-[#A8A29E] italic max-w-[9.5rem]">
+                                  Nenhum item parecido no catálogo — cadastre em Ana (Compras) ou digite o preço acima.
+                                </p>
+                              )
                             )}
                           </td>
                           <td className="p-2.5 text-right font-mono font-bold text-[#181512]">
