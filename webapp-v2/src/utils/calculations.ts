@@ -1,4 +1,4 @@
-import { BudgetData, BudgetLineCategory, BudgetLineItem, MaterialCatalogItem } from '../types';
+import { AttendanceRecord, BudgetData, BudgetLineCategory, BudgetLineItem, MaterialCatalogItem } from '../types';
 
 // Formata uma quantidade calculada (metros, m², unidades) pra exibição,
 // evitando o ruído de ponto flutuante do JavaScript (ex.: 4.2 * 3 vira
@@ -369,4 +369,33 @@ export function calculateBudgetSummary(budget: BudgetData): BudgetSummaryResult 
     estimatedMarginCents,
     confirmedByResponsible: Boolean(budget.confirmedByResponsible),
   };
+}
+
+// Custo Direto de Materiais do pedido — SEMPRE derivado da soma real dos
+// materiais já vinculados ao catálogo (nunca um valor digitado à mão). Achado
+// real: o campo na tela da Mila era um número livre, completamente
+// desconectado do vínculo de catálogo construído nesta mesma correção — um
+// orçamento podia ficar com custo de material "confrontando" o que está
+// realmente cadastrado/comprado. Item ainda sem vínculo confirmado
+// (pendente_seleção/pendente_cadastro) nunca entra na soma — precisa ser
+// resolvido primeiro (ver resolveMaterialCatalogLink). Compartilhado entre
+// servidor (persiste o valor a cada salvamento financeiro) e frontend (exibe
+// sempre a versão mais atual, mesmo antes de um novo salvamento acontecer).
+export function computeMaterialsDirectCostCents(order: AttendanceRecord): number {
+  if (order.orderType === 'Fabricação') {
+    const materials = order.manufacturingData?.materialRequirements || order.manufacturingData?.materials || [];
+    return materials.reduce((sum, m) => {
+      if (!m.materialId) return sum;
+      if (m.totalCostCents != null) return sum + m.totalCostCents;
+      const qty = m.totalRequired ?? m.totalOrderRequirement ?? 0;
+      return sum + (m.unitCostCents != null ? Math.round(m.unitCostCents * qty) : 0);
+    }, 0);
+  }
+  const latestList = (order.materialsLists || [])[(order.materialsLists || []).length - 1];
+  if (!latestList) return 0;
+  return latestList.items.reduce((sum, it) => {
+    if (!it.materialCatalogItemId) return sum;
+    const qty = it.purchaseQuantity ?? it.consumptionQuantity ?? 0;
+    return sum + (it.unitCostCents != null ? Math.round(it.unitCostCents * qty) : 0);
+  }, 0);
 }

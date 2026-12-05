@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   TrendingUp,
   FileText,
@@ -23,7 +23,7 @@ import {
   MaterialCatalogItem,
   WorkshopSettings,
 } from '../types';
-import { formatCurrencyBRL, findBestCatalogMatch } from '../utils/calculations';
+import { formatCurrencyBRL, findBestCatalogMatch, computeMaterialsDirectCostCents } from '../utils/calculations';
 import { AgentPortrait } from './AgentPortrait';
 import { generateClientReportPdf, generateInternalReportPdf } from '../utils/pdfGenerator';
 import { OrderNegotiationPanel } from './OrderNegotiationPanel';
@@ -53,7 +53,6 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
   // (round-trip ao servidor) que reescrevia o campo com o valor formatado no meio
   // da digitação, fazendo o campo "tremer" e o cursor pular de posição. Agora só
   // salva (e só então reformata) ao sair do campo.
-  const [draftCostDirect, setDraftCostDirect] = useState<string | null>(null);
   const [draftOwnerLabor, setDraftOwnerLabor] = useState<string | null>(null);
   const [draftOverhead, setDraftOverhead] = useState<string | null>(null);
   const [draftLogistics, setDraftLogistics] = useState<string | null>(null);
@@ -115,6 +114,31 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
       setIsSaving(false);
     }
   };
+
+  // Custo Direto de Materiais nunca é digitado — vem sempre da soma real dos
+  // materiais já vinculados ao catálogo (ver computeMaterialsDirectCostCents).
+  // Calculado aqui pra exibição sempre fresca, mesmo antes de qualquer
+  // salvamento acontecer (ex.: Lucas/Pedro mudou os materiais e ninguém ainda
+  // reabriu esta tela desde então).
+  const liveMaterialsCostCents = computeMaterialsDirectCostCents(order);
+  const pendingMaterialsList =
+    order.orderType === 'Fabricação'
+      ? order.manufacturingData?.materialRequirements || order.manufacturingData?.materials || []
+      : (order.materialsLists || [])[(order.materialsLists || []).length - 1]?.items || [];
+  const pendingMaterialsCount = pendingMaterialsList.filter(
+    (m) => m.catalogLinkStatus === 'pendente_selecao' || m.catalogLinkStatus === 'pendente_cadastro'
+  ).length;
+
+  // Mantém o valor salvo (e tudo que depende dele: custo total, preço sugerido)
+  // sincronizado sozinho com os materiais reais, sem exigir que a Mila clique
+  // em nada — o próprio servidor ignora qualquer costDirectCents enviado e
+  // recalcula a partir dos materiais vinculados a cada chamada.
+  useEffect(() => {
+    if (fin.costDirectCents !== liveMaterialsCostCents) {
+      handleSaveFinancial({});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [order.id, liveMaterialsCostCents]);
 
   // Orçamento itemizado (produto a produto + total) e negociação — fluxo novo, paralelo
   // ao fin/financialData acima, que continua existindo normalmente.
@@ -479,18 +503,18 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
                 <div>
                   <label className="block text-[#57534E] font-medium mb-1">Custo Direto de Materiais (R$)</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    value={draftCostDirect ?? (((fin.costDirectCents || 0)) / 100).toFixed(2)}
-                    onChange={(e) => setDraftCostDirect(e.target.value)}
-                    onBlur={(e) => {
-                      handleSaveFinancial({ costDirectCents: Math.round(parseFloat(e.target.value || '0') * 100) });
-                      setDraftCostDirect(null);
-                    }}
-                    className="w-full p-2 rounded-lg border border-[#D6CFC5] font-mono tabular-nums"
-                  />
-                  <span className="text-[10px] text-[#6B6257]">Tecido, espuma, madeira, insumos</span>
+                  <div className="w-full p-2 rounded-lg border border-[#D6CFC5] bg-[#FAF8F5] font-mono tabular-nums text-[#181512]">
+                    {formatCurrencyBRL(liveMaterialsCostCents)}
+                  </div>
+                  <span className="text-[10px] text-[#6B6257]">
+                    Automático — soma dos materiais já vinculados ao catálogo (tecido, espuma, madeira, insumos)
+                  </span>
+                  {pendingMaterialsCount > 0 && (
+                    <p className="text-[10px] text-amber-700 font-semibold mt-0.5">
+                      {pendingMaterialsCount} material(is) ainda sem vínculo confirmado com o catálogo não entram
+                      nessa soma — resolva na aba de materiais antes de fechar o preço.
+                    </p>
+                  )}
                 </div>
 
                 <div>

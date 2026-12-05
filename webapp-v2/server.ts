@@ -210,7 +210,7 @@ import {
   DEFAULT_COMPANY_TIME_ZONE,
   CLOSURE_ONLY_NEGOTIATION_RESULTS,
 } from './src/utils/attendanceLifecycle.ts';
-import { resolveMaterialCatalogLink, CatalogLinkResolution } from './src/utils/calculations.ts';
+import { resolveMaterialCatalogLink, CatalogLinkResolution, computeMaterialsDirectCostCents } from './src/utils/calculations.ts';
 import { INSPECTION_COMPONENT_LABELS, INSPECTION_MARKING_LABELS } from './src/types.ts';
 import { FURNITURE_AREAS, REUSE_COMPONENTS } from './src/types.ts';
 import {
@@ -15168,8 +15168,15 @@ Lembre-se: NUNCA mencione defeitos técnicos, materiais de oficina ou custos int
       const fin = order.financialData;
 
       if (financialUpdates) {
-        Object.assign(fin, financialUpdates);
+        // costDirectCents nunca vem do cliente — é sempre recalculado logo abaixo
+        // a partir dos materiais de fato vinculados ao catálogo (ver
+        // computeMaterialsDirectCostCents). Ignora silenciosamente qualquer valor
+        // enviado pro campo em vez de rejeitar a requisição inteira, já que o
+        // próprio frontend não oferece mais um jeito de digitá-lo.
+        const { costDirectCents: _ignoredClientCostDirect, ...safeUpdates } = financialUpdates;
+        Object.assign(fin, safeUpdates);
       }
+      fin.costDirectCents = computeMaterialsDirectCostCents(order);
 
       if (newTransaction) {
         const trans: FinancialTransaction = {
