@@ -10348,6 +10348,20 @@ Para cada área:
         return;
       }
 
+      // Catálogo real da oficina, no MESMO formato já usado em
+      // /materials-list/prepare-fabrication — achado real: esta rota (Análise do
+      // Lucas, Etapa 3) nunca recebia o catálogo real, então a IA propunha
+      // "Espuma D26", "Madeira maciça", "Grampos de fixação" etc. puramente da sua
+      // própria bagagem genérica do ramo, sem saber que a oficina só trabalha com
+      // D28 (em várias espessuras) e não tem esses outros itens. O vínculo
+      // automático (resolveMaterialCatalogLink) continua existindo como rede de
+      // segurança depois, mas sem o catálogo aqui a IA nem tenta usar os nomes
+      // certos pra começo de conversa.
+      const catalogLines = store.materials
+        .slice(0, 120)
+        .map((m) => `- ${m.name}${m.specification ? ` (${m.specification})` : ''} | unidade: ${m.unit}`)
+        .join('\n');
+
       const briefingContext = `
 DADOS DO PEDIDO DE FABRICAÇÃO SOB MEDIDA (${attendance.attendanceNumber}):
 - Cliente: ${attendance.clientName || 'Não informado'}
@@ -10357,6 +10371,9 @@ DADOS DO PEDIDO DE FABRICAÇÃO SOB MEDIDA (${attendance.attendanceNumber}):
 - Acabamento e Conforto Solicitados: ${attendance.fabricAndComfortPreference || 'A definir'}
 - Especificações do Briefing: ${attendance.desiredService || 'Fabricação própria artesanal sob medida'}
 - Notas da Oficina: ${attendance.notes || 'Sem observações'}
+
+CATÁLOGO REAL DE MATÉRIA-PRIMA DA OFICINA (a Castros Interiores só compra e trabalha com estes itens — NÃO existe nenhum outro tipo, densidade, bitola ou acabamento além do que está listado aqui):
+${catalogLines || '(catálogo vazio no momento)'}
 
 TAREFA DO ENGENHEIRO DE PROJETOS LUCAS (CASTROS INTERIORES):
 Examine as ${loadedImagesCount} imagens reais de referência anexadas acima e estruture o PROJETO TÉCNICO PRELIMINAR DE FABRICAÇÃO:
@@ -10372,6 +10389,7 @@ REGRAS DE CONFIABILIDADE TÉCNICA (INVIOLÁVEIS):
 4. NUNCA faça perguntas ou gere resultados sobre desgaste, defeitos, reaproveitamento ou danos ocultos (este pedido é FABRICAÇÃO NOVA DO ZERO).
 5. Solicite formalmente todas as informações técnicas faltantes (perguntas para o cliente ou marceneiro).
 6. Para tecidos, considere a largura útil comercial padrão de 1,40m e perdas justificadas entre 10% e 15%. Para espumas e madeira, registre a especificação técnica proposta pendente de validação.
+7. MATÉRIA-PRIMA — USE EXCLUSIVAMENTE O CATÁLOGO ACIMA: ao propor "proposedMaterials" (e a especificação de "proposedComponents"), escolha nome/densidade/bitola/espessura EXATAMENTE como aparecem no catálogo acima (ex.: se a oficina só tem espuma D28 em 1cm/2cm/3cm/5cm/7cm/10cm, nunca proponha "D26", "D33" ou qualquer densidade/espessura que não esteja na lista). Quando a espessura/medida ideal para esta peça não estiver clara pela foto, escolha a opção do catálogo mais plausível e deixe "proposta_pendente" para confirmação da oficina — nunca invente um item que não está no catálogo acima só porque é comum no ramo.
 `;
 
       parts.push({ text: briefingContext });

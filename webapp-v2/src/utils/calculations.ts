@@ -185,10 +185,19 @@ export function resolveMaterialCatalogLink(
   const weakCandidates: MaterialCatalogItem[] = [];
 
   for (const item of catalog) {
-    if (requiredUnitGroup) {
-      const itemUnitGroup = normalizeUnitGroup(item.consumptionUnit || item.unit);
-      if (itemUnitGroup && itemUnitGroup !== requiredUnitGroup) continue;
-    }
+    // Divergência de UNIDADE (ex.: proposta em "m²" pra um item cadastrado como
+    // "metro") nunca é motivo pra excluir o item da busca inteiramente — achado
+    // real: "Manta Acrílica Siliconada 200g" (cadastrada em metro linear) ficava
+    // invisível pra uma consulta "Manta acrílica" com unidade "m²", mesmo tendo
+    // 100% do nome batendo, porque a unidade só é uma convenção de medida
+    // (confusão de rótulo), não uma incompatibilidade real de material — ver
+    // regra 5 (converter com cálculo demonstrado ou confirmar com humano, nunca
+    // descartar silenciosamente um item que de fato existe no catálogo). Por
+    // isso só impede o vínculo AUTOMÁTICO; o item continua como candidato pra
+    // confirmação humana.
+    const itemUnitGroup = normalizeUnitGroup(item.consumptionUnit || item.unit);
+    const unitMismatch = !!requiredUnitGroup && !!itemUnitGroup && itemUnitGroup !== requiredUnitGroup;
+
     const catalogTokens = Array.from(new Set(tokenizeMaterialName(item.name)));
 
     const hasConflictingSpec = specTokens.some(
@@ -198,12 +207,12 @@ export function resolveMaterialCatalogLink(
 
     const exactOverlap = materialTokens.filter((t) => catalogTokens.includes(t)).length;
     const isFullMatch = exactOverlap > 0 && exactOverlap === materialTokens.length;
-    if (isFullMatch) {
+    if (isFullMatch && !unitMismatch) {
       strongScored.push({ item, score: exactOverlap });
       continue;
     }
     const hasFuzzyMatch = materialTokens.some((mt) => catalogTokens.some((ct) => isFuzzyTokenMatch(mt, ct)));
-    if (exactOverlap > 0 || hasFuzzyMatch) weakCandidates.push(item);
+    if (exactOverlap > 0 || hasFuzzyMatch || (isFullMatch && unitMismatch)) weakCandidates.push(item);
   }
 
   if (strongScored.length > 0) {
