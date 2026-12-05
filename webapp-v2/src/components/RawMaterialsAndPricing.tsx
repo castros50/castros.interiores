@@ -162,6 +162,10 @@ export const RawMaterialsAndPricing: React.FC<RawMaterialsAndPricingProps> = ({
   const [formPriceOrigin, setFormPriceOrigin] = useState<MaterialCatalogItem['priceOrigin']>('Fornecedor cadastrado');
   const [formIsActive, setFormIsActive] = useState(true);
   const [formNotes, setFormNotes] = useState('');
+  // Estoque físico atual — achado real: não existia nenhum campo pra digitar
+  // isso no cadastro, então todo material novo nascia sempre com "10" fixo
+  // no código, sem jeito de lançar a quantidade real que a oficina já tem.
+  const [formPhysicalStock, setFormPhysicalStock] = useState('0');
 
   // Campos específicos
   const [foamDensity, setFoamDensity] = useState('D33 Certificada');
@@ -264,6 +268,7 @@ export const RawMaterialsAndPricing: React.FC<RawMaterialsAndPricingProps> = ({
     setFormNotes('');
     setIsDetailingPackage(false);
     setFormUnitPriceReais('0,00');
+    setFormPhysicalStock('0');
     setIsModalOpen(true);
   };
 
@@ -291,6 +296,7 @@ export const RawMaterialsAndPricing: React.FC<RawMaterialsAndPricingProps> = ({
     setFormIsActive(item.isActive !== false);
     setFormNotes(item.notes || '');
     setFormUnitPriceReais((item.unitCostCents / 100).toFixed(2).replace('.', ','));
+    setFormPhysicalStock(String(item.physicalStock ?? 0));
     // Só abre o detalhamento de lote se o item já foi cadastrado assim de fato
     // (comprado em embalagem com mais de 1 unidade, ou com unidade de compra
     // diferente da unidade de consumo) — senão o cadastro simples já basta.
@@ -363,7 +369,7 @@ export const RawMaterialsAndPricing: React.FC<RawMaterialsAndPricingProps> = ({
         lossMarginPercent: parseFloat(formLossMarginPercent) || 0,
         isActive: formIsActive,
         notes: formNotes.trim(),
-        physicalStock: editingItem?.physicalStock ?? 10,
+        physicalStock: parseFloat(formPhysicalStock.replace(',', '.')) || 0,
         reservedStock: editingItem?.reservedStock ?? 0,
         updatedAt: now,
         createdAt: editingItem?.createdAt || now,
@@ -1158,6 +1164,25 @@ export const RawMaterialsAndPricing: React.FC<RawMaterialsAndPricingProps> = ({
                     <span>Custo usado nos orçamentos:</span>
                   </div>
                   <p className="font-mono text-[11px] leading-relaxed">{calculationSummary.memoryText}</p>
+                </div>
+              </div>
+
+              {/* Estoque Físico Atual */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[#57534E] mb-1">Estoque Físico Atual</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={formPhysicalStock}
+                    onChange={(e) => setFormPhysicalStock(e.target.value)}
+                    placeholder="0"
+                    className="w-full p-2.5 rounded-lg border border-[#D6CFC5] font-mono tabular-nums"
+                  />
+                  <span className="text-[10px] text-[#78716C] block mt-0.5">
+                    Quantidade que a oficina já tem hoje, em {formConsumptionUnit || 'unidades'}
+                  </span>
                 </div>
               </div>
 
