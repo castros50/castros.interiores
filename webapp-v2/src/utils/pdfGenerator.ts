@@ -1463,7 +1463,7 @@ export function generateMissingMaterialsPdf(
             const qty =
               item.totalRequired ?? item.totalOrderRequirement ?? item.requiredPerProduct ?? item.quantityPerUnit ?? 0;
             const toBuy = item.toPurchaseQuantity ?? Math.max(0, qty - (item.availableStock ?? 0));
-            const catalogMatch = findBestCatalogMatch(name, materialsCatalog);
+            const catalogMatch = findBestCatalogMatch(name, materialsCatalog, item.consumptionUnit || item.unit);
             return [
               { content: `${name}${item.specification ? `\n${item.specification}` : ''}` },
               formatQuantity(toBuy),

@@ -1548,7 +1548,9 @@ export const ManufacturingWorkspace: React.FC<ManufacturingWorkspaceProps> = ({
                         // só sugere (nunca aplica sozinho) quando ainda não há custo manual aqui,
                         // pra nunca sobrescrever um preço que o responsável já digitou.
                         const catalogMatch =
-                          m.unitCostCents == null ? findBestCatalogMatch(m.name, materialsCatalog) : undefined;
+                          m.unitCostCents == null
+                            ? findBestCatalogMatch(m.name, materialsCatalog, m.consumptionUnit || m.unit)
+                            : undefined;
                         return (
                         <tr key={m.id || idx} className="hover:bg-[#FAF8F5]">
                           <td className="p-2.5 font-medium text-[#181512]">{m.name}</td>

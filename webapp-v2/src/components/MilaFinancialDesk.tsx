@@ -997,7 +997,7 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
                           </thead>
                           <tbody className="divide-y divide-[#EFECE6]">
                             {pr.items.map((item) => {
-                              const catalogMatch = findBestCatalogMatch(item.materialName, materialsCatalog);
+                              const catalogMatch = findBestCatalogMatch(item.materialName, materialsCatalog, item.unit);
                               const lineCostCents = pr.quote?.lineCostsCents?.[item.component];
                               return (
                                 <tr key={item.component}>

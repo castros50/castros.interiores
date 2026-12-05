@@ -1239,7 +1239,7 @@ export const OfficeDesksHub: React.FC<OfficeDesksHubProps> = ({
                                 // matérias-primas do app — sem isso, a tela só tinha um campo numérico
                                 // em branco, sem nenhuma referência, o que empurrava quem está cotando
                                 // a procurar preço/fornecedor fora do app (ex.: na internet).
-                                const catalogMatch = findBestCatalogMatch(item.materialName, materialsCatalog);
+                                const catalogMatch = findBestCatalogMatch(item.materialName, materialsCatalog, item.unit);
                                 const suggestedTotalCents =
                                   catalogMatch && item.purchaseQuantity
                                     ? Math.round(catalogMatch.unitCostCents * item.purchaseQuantity)

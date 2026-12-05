@@ -26,6 +26,31 @@ export function tokenizeMaterialName(name: string): string[] {
     .filter((token) => token.length > 2 && !MATERIAL_NAME_STOPWORDS.has(token));
 }
 
+// Agrupa unidades de medida equivalentes (ex.: "m", "metro", "metros
+// lineares" são todas a mesma coisa; "un"/"unidade" são outra) — usado só
+// pra detectar INCOMPATIBILIDADE entre a unidade do material procurado e a
+// do item do catálogo (metros lineares vs. unidade, por exemplo), nunca pra
+// decidir que duas unidades compatíveis são "iguais" pra outro fim. Unidade
+// não reconhecida devolve null (nunca usada pra excluir um candidato — só
+// filtra quando os dois lados têm unidade conhecida e diferente).
+function normalizeUnitGroup(unit: string | undefined | null): string | null {
+  if (!unit) return null;
+  const n = unit
+    .toLowerCase()
+    .trim()
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '');
+  if (/^(m|metro|metros|ml|metro linear|metros lineares|m linear)$/.test(n)) return 'linear';
+  if (/^(m2|m²|metro quadrado|metros quadrados)$/.test(n)) return 'area';
+  if (/^(un|und|unid|unidade|unidades|pc|pç|peca|pecas|peça|peças)$/.test(n)) return 'unidade';
+  if (/^(kg|quilo|quilos|kilo|kilos)$/.test(n)) return 'peso';
+  if (/^(g|grama|gramas)$/.test(n)) return 'peso_leve';
+  if (/^(l|litro|litros)$/.test(n)) return 'volume';
+  if (/^(rolo|rolos)$/.test(n)) return 'rolo';
+  if (/^(caixa|caixas)$/.test(n)) return 'caixa';
+  return null;
+}
+
 // Sugestão (nunca aplicação automática) de preço do catálogo de compras pra um
 // material da ficha de fabricação — os nomes raramente batem palavra por
 // palavra (ex: "Corvino/Courino Preto" na ficha vs "Courvir Uruguaio" no
@@ -33,16 +58,33 @@ export function tokenizeMaterialName(name: string): string[] {
 // em vez de exigir substring exata, e escolhe o item do catálogo com mais
 // palavras em comum. Usado tanto na ficha de fabricação (sugestão de preço)
 // quanto na lista de materiais faltantes em PDF (indicar fornecedor real).
+//
+// unitHint (opcional): a unidade de consumo do material procurado. Bug real
+// encontrado e corrigido — "Madeira maciça seca" (precisa de METROS
+// LINEARES) batia mais palavras com "Pé Cônico de Madeira Maciça Torneada...
+// com Sapatilha" (vendido por UNIDADE) do que com a tábua de madeira real
+// cadastrada no catálogo (vendida por metro), só porque "madeira" e "maciça"
+// também aparecem no nome do pé — e por isso sugeria um item de categoria
+// completamente diferente (ferragem/componente, não matéria-prima em
+// metros). Quando as duas unidades são conhecidas e incompatíveis, o item é
+// descartado da comparação, mesmo que o nome bata em várias palavras.
 export function findBestCatalogMatch(
   materialName: string | undefined,
-  catalog: MaterialCatalogItem[]
+  catalog: MaterialCatalogItem[],
+  unitHint?: string
 ): MaterialCatalogItem | undefined {
   const materialTokens = tokenizeMaterialName(materialName || '');
   if (materialTokens.length === 0) return undefined;
 
+  const requiredUnitGroup = normalizeUnitGroup(unitHint);
+
   let bestMatch: MaterialCatalogItem | undefined;
   let bestScore = 0;
   for (const item of catalog) {
+    if (requiredUnitGroup) {
+      const itemUnitGroup = normalizeUnitGroup(item.consumptionUnit || item.unit);
+      if (itemUnitGroup && itemUnitGroup !== requiredUnitGroup) continue;
+    }
     const catalogTokens = new Set(tokenizeMaterialName(item.name));
     const overlap = materialTokens.filter((t) => catalogTokens.has(t)).length;
     if (overlap > bestScore) {
