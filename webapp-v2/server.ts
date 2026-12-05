@@ -10571,37 +10571,40 @@ Você é técnico, meticuloso e nunca inventa dados de estrutura interna como co
         }));
       }
 
-      // Mesmo casamento por nome (normalizado + bidirecional) já usado em outras rotas
-      // desta sessão — "cat.name.includes(m.name)" sozinho falhava quase sempre, porque
-      // o nome que a IA propõe costuma ser mais específico/longo que o nome do catálogo
-      // (ex.: IA diz "Courvin Creme Cappuccino Clássico", catálogo tem só "Courvin Creme").
       const normalizeName = (s: string) => s.trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 
       if (Array.isArray(parsed.proposedMaterials) && parsed.proposedMaterials.length > 0) {
         currentMfg.materials = (parsed.proposedMaterials || []).map((m: any, idx: number) => {
           const reqPerProd = Number(m.requiredPerProduct) || 1;
           const totalReq = reqPerProd * unitsCount;
-          const mName = normalizeName(String(m.name || ''));
-          const matchingCat = store.materials.find((cat) => {
-            if (m.code && cat.code === m.code) return true;
-            const catName = normalizeName(cat.name);
-            // Guarda contra nome vazio no catálogo: sem isso, "string.includes('')" é
-            // sempre verdadeiro e um item cadastrado sem nome "casaria" com qualquer
-            // material proposto pela IA, puxando o preço dele pra tudo.
-            if (!catName || !mName) return false;
-            return catName === mName || catName.includes(mName) || mName.includes(catName);
-          });
+          // Vínculo real com o catálogo (ver resolveMaterialCatalogLink) — achado real:
+          // esta rota (análise inicial do Lucas, Etapa 3) ainda usava o casamento por
+          // substring ingênuo ("catName.includes(mName)") que as outras rotas desta
+          // mesma correção já tinham deixado de usar, deixando a tela "Peças, Materiais
+          // & Plano de Corte" sem nenhum vínculo/selo de catálogo nos materiais gerados
+          // aqui (só os gerados por "Gerar/Atualizar Lista de Compras com IA" tinham).
+          const resolution = resolveMaterialCatalogLink(
+            `${m.name || ''} ${m.specification || ''}`.trim(),
+            store.materials,
+            m.consumptionUnit
+          );
+          const matchingCat =
+            resolution.status === 'vinculado'
+              ? store.materials.find((cat) => cat.id === resolution.catalogItemId)
+              : undefined;
           const physical = matchingCat?.physicalStock || 0;
           const reserved = matchingCat?.reservedStock || 0;
           const available = Math.max(0, physical - reserved);
           const toBuy = Math.max(0, totalReq - available);
-          // Nunca inventa preço: sem correspondência real no catálogo, fica sem custo
+          // Nunca inventa preço: sem vínculo inequívoco com o catálogo, fica sem custo
           // (a tela já mostra "pendente" nesse caso — ver formatCurrencyBRL).
           const costCents = matchingCat?.unitCostCents;
 
           return {
             id: `mat-req-${Date.now()}-${idx}`,
             materialId: matchingCat?.id,
+            catalogLinkStatus: resolution.status,
+            candidateMaterialIds: resolution.candidateCatalogItemIds,
             code: m.code || `MAT-${String(idx + 1).padStart(2, '0')}`,
             name: m.name || `Material ${idx + 1}`,
             category: (m.category === 'Mão de obra' ? 'Mão de obra' : 'Material') as any,
