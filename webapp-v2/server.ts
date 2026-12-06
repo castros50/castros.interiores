@@ -8040,6 +8040,87 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Mescla itens duplicados do catálogo de matéria-prima — achado real relatado pelo
+  // usuário (ex.: "Queima Linho" cadastrado 2x, "Zipper N 05" 3x): cada duplicata
+  // gerava uma ambiguidade falsa (pendente_selecao) toda vez que alguém precisava
+  // desse material, mesmo sendo o mesmo item de verdade. Nunca escolhe sozinho qual
+  // manter — o usuário decide e confirma pela tela; aqui só soma o estoque físico dos
+  // duplicados no item mantido e remapeia toda referência (listas de materiais,
+  // fichas técnicas, orçamentos, manuais prontos, comprovantes de compra) do(s) id(s)
+  // removido(s) pro id mantido, em qualquer lugar do store — nunca perde o vínculo
+  // de um orçamento já em andamento.
+  const CATALOG_REF_SINGLE_KEYS = new Set(['materialCatalogItemId', 'materialId', 'catalogItemId']);
+  const CATALOG_REF_ARRAY_KEYS = new Set(['candidateCatalogItemIds', 'candidateMaterialIds']);
+  function remapCatalogItemIdDeep(node: unknown, removeId: string, keepId: string): void {
+    if (Array.isArray(node)) {
+      for (const item of node) remapCatalogItemIdDeep(item, removeId, keepId);
+      return;
+    }
+    if (node && typeof node === 'object') {
+      const obj = node as Record<string, unknown>;
+      for (const key of Object.keys(obj)) {
+        const value = obj[key];
+        if (CATALOG_REF_SINGLE_KEYS.has(key) && value === removeId) {
+          obj[key] = keepId;
+        } else if (CATALOG_REF_ARRAY_KEYS.has(key) && Array.isArray(value)) {
+          const replaced = (value as unknown[]).map((v) => (v === removeId ? keepId : v));
+          obj[key] = Array.from(new Set(replaced));
+        } else if (value && typeof value === 'object') {
+          remapCatalogItemIdDeep(value, removeId, keepId);
+        }
+      }
+    }
+  }
+
+  app.post('/api/materials/merge-duplicates', (req, res) => {
+    try {
+      const store = loadStore();
+      const { keepId, removeIds } = req.body as { keepId?: string; removeIds?: string[] };
+      if (!keepId || !Array.isArray(removeIds) || removeIds.length === 0) {
+        res.status(400).json({ error: 'Informe o item a manter (keepId) e ao menos um item a remover (removeIds).' });
+        return;
+      }
+      if (removeIds.includes(keepId)) {
+        res.status(400).json({ error: 'O item a manter não pode também estar na lista de itens a remover.' });
+        return;
+      }
+      const keepItem = store.materials.find((m) => m.id === keepId);
+      if (!keepItem) {
+        res.status(404).json({ error: 'Item a manter não encontrado no catálogo.' });
+        return;
+      }
+      const toRemove = store.materials.filter((m) => removeIds.includes(m.id));
+      if (toRemove.length !== removeIds.length) {
+        res.status(404).json({ error: 'Um ou mais itens a remover não foram encontrados no catálogo.' });
+        return;
+      }
+
+      keepItem.physicalStock = (keepItem.physicalStock || 0) + toRemove.reduce((s, m) => s + (m.physicalStock || 0), 0);
+      keepItem.reservedStock = (keepItem.reservedStock || 0) + toRemove.reduce((s, m) => s + (m.reservedStock || 0), 0);
+      keepItem.updatedAt = new Date().toISOString();
+
+      for (const removeId of removeIds) {
+        remapCatalogItemIdDeep(store.attendances, removeId, keepId);
+        remapCatalogItemIdDeep(store.julianoData, removeId, keepId);
+        remapCatalogItemIdDeep(store.officeData, removeId, keepId);
+        remapCatalogItemIdDeep(store.henriqueData, removeId, keepId);
+      }
+
+      store.materials = store.materials.filter((m) => !removeIds.includes(m.id));
+
+      saveStore(store);
+      broadcastRealtimeEvent({
+        type: 'materials:updated',
+        timestamp: new Date().toISOString(),
+        materials: store.materials,
+      });
+      res.json({ ok: true, keptItem: keepItem, removedCount: removeIds.length, materials: store.materials, attendances: store.attendances });
+    } catch (err) {
+      console.error('Erro ao mesclar materiais duplicados:', err);
+      res.status(500).json({ error: 'Erro ao mesclar materiais duplicados.' });
+    }
+  });
+
   // Recalcular orçamentos abertos com preços atuais vigentes do catálogo
   app.post('/api/orders/recalculate-budgets', (req, res) => {
     try {

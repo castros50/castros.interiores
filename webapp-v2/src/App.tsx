@@ -1478,6 +1478,24 @@ export default function App() {
     }
   };
 
+  // Mescla itens duplicados do catálogo (ex.: "Queima Linho" cadastrado 2x) — nunca
+  // escolhe sozinho qual manter, só executa a decisão que o usuário já confirmou na
+  // tela. O servidor soma o estoque e remapeia toda referência existente (listas de
+  // materiais, fichas técnicas, orçamentos) do(s) id(s) removido(s) pro id mantido.
+  const handleMergeDuplicateMaterials = async (keepId: string, removeIds: string[]) => {
+    const res = await fetch('/api/materials/merge-duplicates', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ keepId, removeIds }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Erro ao mesclar materiais duplicados.');
+    }
+    setMaterials(data.materials);
+    setAttendances(data.attendances);
+  };
+
   const handleRecalculateBudgetsFromCatalog = async () => {
     try {
       const res = await fetch('/api/orders/recalculate-budgets', {
@@ -2783,6 +2801,7 @@ export default function App() {
                 onSaveMaterial={handleSaveRichMaterial}
                 onDeleteMaterial={handleDeleteMaterial}
                 onRecalculateBudgets={handleRecalculateBudgetsFromCatalog}
+                onMergeDuplicateMaterials={handleMergeDuplicateMaterials}
               />
             )}
 

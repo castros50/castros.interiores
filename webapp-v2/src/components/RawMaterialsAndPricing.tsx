@@ -36,6 +36,7 @@ interface RawMaterialsAndPricingProps {
   onSaveMaterial: (material: MaterialCatalogItem) => Promise<void>;
   onDeleteMaterial: (materialId: string) => Promise<void>;
   onRecalculateBudgets?: (updatedCatalog: MaterialCatalogItem[]) => Promise<void>;
+  onMergeDuplicateMaterials?: (keepId: string, removeIds: string[]) => Promise<void>;
   className?: string;
 }
 
@@ -127,12 +128,50 @@ export const RawMaterialsAndPricing: React.FC<RawMaterialsAndPricingProps> = ({
   onSaveMaterial,
   onDeleteMaterial,
   onRecalculateBudgets,
+  onMergeDuplicateMaterials,
   className = '',
 }) => {
   // Filtros
   const [selectedCategory, setSelectedCategory] = useState<'all' | RawMaterialCategory>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('active');
+
+  // Itens duplicados — achado real (ex.: "Queima Linho" cadastrado 2x, "Zipper N 05"
+  // 3x): cada duplicata gera uma ambiguidade falsa (pendente_seleção) toda vez que
+  // alguém precisa desse material. Agrupa só pelo nome normalizado — qualquer unidade/
+  // preço diferente ainda aparece no grupo pra revisão humana decidir (nunca mescla
+  // sozinho; é sempre o usuário quem escolhe qual manter e confirma).
+  const normalizeMaterialNameForDuplicateCheck = (s: string) =>
+    s.trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ');
+  const duplicateGroups = useMemo(() => {
+    const groups = new Map<string, MaterialCatalogItem[]>();
+    for (const m of materials) {
+      const key = normalizeMaterialNameForDuplicateCheck(m.name);
+      if (!key) continue;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key)!.push(m);
+    }
+    return Array.from(groups.values()).filter((g) => g.length > 1);
+  }, [materials]);
+  const [dismissedDuplicateGroups, setDismissedDuplicateGroups] = useState<Set<string>>(new Set());
+  const [keepSelections, setKeepSelections] = useState<Record<string, string>>({});
+  const [mergingGroupKey, setMergingGroupKey] = useState<string | null>(null);
+  const [mergeError, setMergeError] = useState<string | null>(null);
+
+  const handleMergeGroup = async (groupKey: string, group: MaterialCatalogItem[]) => {
+    if (!onMergeDuplicateMaterials) return;
+    const keepId = keepSelections[groupKey] || group[0].id;
+    const removeIds = group.filter((m) => m.id !== keepId).map((m) => m.id);
+    setMergingGroupKey(groupKey);
+    setMergeError(null);
+    try {
+      await onMergeDuplicateMaterials(keepId, removeIds);
+    } catch (err) {
+      setMergeError(err instanceof Error ? err.message : 'Erro ao mesclar materiais duplicados.');
+    } finally {
+      setMergingGroupKey(null);
+    }
+  };
 
   // Modal de Cadastro / Edição
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -596,6 +635,74 @@ export const RawMaterialsAndPricing: React.FC<RawMaterialsAndPricingProps> = ({
           );
         })}
       </div>
+
+      {/* Materiais Duplicados — achado real: mesmo item cadastrado mais de uma vez
+          gera confirmação manual repetida sem necessidade. Nunca mescla sozinho. */}
+      {duplicateGroups.filter((g) => !dismissedDuplicateGroups.has(normalizeMaterialNameForDuplicateCheck(g[0].name))).length > 0 && (
+        <div className="bg-amber-50 rounded-xl border border-amber-300 p-4 space-y-3">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-700" />
+            <h3 className="font-bold text-xs text-amber-900 uppercase">
+              Materiais Duplicados Encontrados ({duplicateGroups.filter((g) => !dismissedDuplicateGroups.has(normalizeMaterialNameForDuplicateCheck(g[0].name))).length})
+            </h3>
+          </div>
+          <p className="text-xs text-amber-800">
+            O mesmo material parece estar cadastrado mais de uma vez — isso faz o sistema pedir confirmação manual
+            toda vez que alguém precisar dele. Escolha qual cadastro manter; o estoque dos outros é somado nele e
+            nenhum orçamento/pedido já em andamento perde o vínculo.
+          </p>
+          {mergeError && (
+            <p className="text-xs text-red-700 font-semibold">{mergeError}</p>
+          )}
+          <div className="space-y-3">
+            {duplicateGroups.map((group) => {
+              const groupKey = normalizeMaterialNameForDuplicateCheck(group[0].name);
+              if (dismissedDuplicateGroups.has(groupKey)) return null;
+              const keepId = keepSelections[groupKey] || group[0].id;
+              return (
+                <div key={groupKey} className="bg-white rounded-lg border border-amber-200 p-3 space-y-2">
+                  <p className="text-xs font-bold text-[#181512]">{group[0].name} — {group.length} cadastros</p>
+                  <div className="space-y-1.5">
+                    {group.map((m) => (
+                      <label key={m.id} className="flex items-center gap-2 text-xs cursor-pointer">
+                        <input
+                          type="radio"
+                          name={`keep-${groupKey}`}
+                          checked={keepId === m.id}
+                          onChange={() => setKeepSelections((prev) => ({ ...prev, [groupKey]: m.id }))}
+                        />
+                        <span className="font-mono text-[#78716C]">{m.code || 'S/C'}</span>
+                        <span>
+                          {formatCurrencyBRL(m.unitCostCents)}/{m.consumptionUnit || m.unit} · estoque: {m.physicalStock || 0}{' '}
+                          {m.consumptionUnit || m.unit} · {m.supplier}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={!onMergeDuplicateMaterials || mergingGroupKey === groupKey}
+                      onClick={() => handleMergeGroup(groupKey, group)}
+                      className="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 disabled:opacity-50 text-white text-[11px] font-semibold flex items-center gap-1.5"
+                    >
+                      {mergingGroupKey === groupKey ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                      Mesclar, mantendo o selecionado
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDismissedDuplicateGroups((prev) => new Set(prev).add(groupKey))}
+                      className="px-3 py-1.5 rounded-lg border border-amber-300 text-amber-800 text-[11px] font-semibold"
+                    >
+                      Não é duplicado, ignorar
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Barra de Pesquisa e Filtros */}
       <div className="bg-white rounded-xl border border-[#E5DEC9] p-4 flex flex-col md:flex-row items-center justify-between gap-3 shadow-sm">
