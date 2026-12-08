@@ -16796,6 +16796,11 @@ Leia SOMENTE o que está realmente impresso no cupom — nunca invente item, qua
       }
       const clientNowTs = new Date().toISOString();
       if (linkedClient) {
+        // Cliente cadastrado antes de o campo de endereço existir (ou criado por outro
+        // caminho que não o preencheu) não tem "address" — sem este guard, toda leitura
+        // abaixo (linkedClient.address.neighborhood etc.) quebra com TypeError e o pedido
+        // nunca chega a ser criado.
+        if (!linkedClient.address) linkedClient.address = {};
         // Completa (nunca sobrescreve) o cadastro existente com dado novo informado agora.
         if (clientPhone && !linkedClient.phone) linkedClient.phone = clientPhone;
         if (clientEmail && !linkedClient.email) linkedClient.email = clientEmail;
