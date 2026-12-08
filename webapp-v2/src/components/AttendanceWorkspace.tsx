@@ -862,7 +862,11 @@ export const AttendanceWorkspace: React.FC<AttendanceWorkspaceProps> = ({
       />
 
       {attendance.visitScheduling && (
-        <VisitSchedulingPanel attendance={attendance} onUpdateOrder={(updated) => onUpdateDraft(updated)} />
+        <VisitSchedulingPanel
+          attendance={attendance}
+          onUpdateOrder={(updated) => onUpdateDraft(updated)}
+          onGoToStep={setStep}
+        />
       )}
 
       {/* Banners for Staleness / Configuration / Errors */}

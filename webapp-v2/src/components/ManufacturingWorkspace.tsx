@@ -611,7 +611,11 @@ export const ManufacturingWorkspace: React.FC<ManufacturingWorkspaceProps> = ({
       />
 
       {attendance.visitScheduling && (
-        <VisitSchedulingPanel attendance={attendance} onUpdateOrder={(updated) => onUpdateDraft(updated)} />
+        <VisitSchedulingPanel
+          attendance={attendance}
+          onUpdateOrder={(updated) => onUpdateDraft(updated)}
+          onGoToStep={setStep}
+        />
       )}
 
       {/* ÁREA DE CONTEÚDO PRINCIPAL (RENDERIZA A ETAPA SELECIONADA) */}

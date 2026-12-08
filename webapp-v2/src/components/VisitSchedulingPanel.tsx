@@ -23,6 +23,10 @@ const STATUS_COLORS: Record<VisitSchedulingStatus, string> = {
 interface VisitSchedulingPanelProps {
   attendance: AttendanceRecord;
   onUpdateOrder: (updated: AttendanceRecord) => void;
+  // Leva direto pra etapa de fotos/preenchimento do fluxo (Pedro ou Lucas, cada
+  // tela com sua própria numeração de passos) — acha real: sem isso, não ficava
+  // claro ONDE preencher a ficha levantada na visita dentro da tela de 8 etapas.
+  onGoToStep?: (step: number) => void;
 }
 
 // Agendamento da visita técnica — corrige o fluxo em que a Carla exigia ficha
@@ -34,7 +38,11 @@ interface VisitSchedulingPanelProps {
 // confirmada antes de registrar data, horário e responsável — essa regra fica
 // a cargo da Carla (ver CARLA_WHATSAPP_SYSTEM_INSTRUCTION), que só cita a
 // visita como confirmada quando estes mesmos campos já estiverem preenchidos.
-export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({ attendance, onUpdateOrder }) => {
+export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
+  attendance,
+  onUpdateOrder,
+  onGoToStep,
+}) => {
   const vs = attendance.visitScheduling;
   const [addressConfirmed, setAddressConfirmed] = useState(vs?.addressConfirmed || false);
   const [availabilityConfirmed, setAvailabilityConfirmed] = useState(vs?.clientAvailabilityConfirmed || false);
@@ -42,8 +50,13 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({ atte
   const [scheduledDate, setScheduledDate] = useState(vs?.scheduledDate || '');
   const [scheduledTime, setScheduledTime] = useState(vs?.scheduledTime || '');
   const [clarificationNote, setClarificationNote] = useState('');
+  const [fullAddressDraft, setFullAddressDraft] = useState(attendance.fullAddress || '');
 
   if (!vs) return null;
+
+  const handleSaveAddress = () => {
+    onUpdateOrder({ ...attendance, fullAddress: fullAddressDraft.trim() });
+  };
 
   const pushHistory = (status: VisitSchedulingStatus, note?: string) => ({
     ...vs,
@@ -93,6 +106,36 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({ atte
         <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${STATUS_COLORS[vs.status]}`}>
           {STATUS_LABELS[vs.status]}
         </span>
+      </div>
+
+      {/* Cabeçalho com contato e endereço do cliente — pra quem for fazer a visita
+          (ou mandar aviso pro responsável) ter tudo à mão sem precisar procurar na
+          Etapa 1. Endereço editável aqui mesmo quando a Carla não coletou. */}
+      <div className="p-3 rounded-lg bg-[#FAF8F5] border border-[#E5DEC9] space-y-2 text-xs">
+        <div className="flex flex-wrap gap-x-5 gap-y-1">
+          <span>
+            <strong>Cliente:</strong> {attendance.clientName || 'não informado'}
+          </span>
+          <span>
+            <strong>Telefone:</strong> {attendance.clientPhone || 'não informado'}
+          </span>
+          {(attendance.city || attendance.neighborhood) && (
+            <span>
+              <strong>Bairro/Cidade:</strong> {[attendance.neighborhood, attendance.city].filter(Boolean).join(', ')}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          <MapPin className="w-3.5 h-3.5 text-[#9A7138] shrink-0" />
+          <input
+            type="text"
+            value={fullAddressDraft}
+            onChange={(e) => setFullAddressDraft(e.target.value)}
+            onBlur={handleSaveAddress}
+            placeholder="Endereço completo (rua, número, referência) para a visita"
+            className="flex-1 p-1.5 rounded border border-[#D6CFC5] text-xs"
+          />
+        </div>
       </div>
 
       {vs.status === 'aguardando_agendamento' && (
@@ -177,6 +220,15 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({ atte
               </>
             )}
           </p>
+          {onGoToStep && (
+            <button
+              type="button"
+              onClick={() => onGoToStep(2)}
+              className="px-3.5 py-2 rounded-lg bg-[#9A7138] hover:bg-[#845E2B] text-white text-xs font-semibold"
+            >
+              Ir para Preenchimento da Visita (Fotos e Ficha)
+            </button>
+          )}
         </div>
       )}
 
