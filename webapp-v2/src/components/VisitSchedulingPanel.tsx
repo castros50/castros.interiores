@@ -164,9 +164,18 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({ atte
       {vs.status === 'visita_em_andamento' && (
         <div className="space-y-2 text-xs">
           <p className="text-[#181512]">
-            Visita em andamento com <strong>{vs.responsibleName}</strong>. Preencha a ficha técnica (medidas, fotos,
-            reaproveitamento, espuma) mais abaixo nesta tela e marque "Revisão concluída" ao terminar — isso envia a
-            ficha ao Pedro automaticamente.
+            Visita em andamento com <strong>{vs.responsibleName}</strong>.{' '}
+            {attendance.requestType === 'fabricacao_nova' ? (
+              <>
+                Preencha as medidas reais do ambiente e o projeto técnico mais abaixo nesta tela e marque "Aprovado
+                pelo Responsável" ao terminar — isso envia a ficha ao Lucas automaticamente.
+              </>
+            ) : (
+              <>
+                Preencha a ficha técnica (medidas, fotos, reaproveitamento, espuma) mais abaixo nesta tela e marque
+                "Revisão concluída" ao terminar — isso envia a ficha ao Pedro automaticamente.
+              </>
+            )}
           </p>
         </div>
       )}

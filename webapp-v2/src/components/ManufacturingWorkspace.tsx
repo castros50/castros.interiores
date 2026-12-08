@@ -44,6 +44,7 @@ import { generateMissingMaterialsPdf } from '../utils/pdfGenerator';
 import { ResilientImage, PhotoLightboxModal } from './ResilientImage';
 import { CameraModal } from './CameraModal';
 import { AttendanceClosurePanel } from './AttendanceClosurePanel';
+import { VisitSchedulingPanel } from './VisitSchedulingPanel';
 import { MaterialCatalogLinkBadge } from './MaterialCatalogLinkBadge';
 
 interface ManufacturingWorkspaceProps {
@@ -608,6 +609,10 @@ export const ManufacturingWorkspace: React.FC<ManufacturingWorkspaceProps> = ({
         defaultOperatorName={attendance.reviewerName || undefined}
         onUpdateOrder={(updated) => onUpdateDraft(updated)}
       />
+
+      {attendance.visitScheduling && (
+        <VisitSchedulingPanel attendance={attendance} onUpdateOrder={(updated) => onUpdateDraft(updated)} />
+      )}
 
       {/* ÁREA DE CONTEÚDO PRINCIPAL (RENDERIZA A ETAPA SELECIONADA) */}
       <main className="rounded-xl bg-white border border-[#E5DEC9] p-6 shadow-sm space-y-6">

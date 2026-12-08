@@ -1143,14 +1143,15 @@ export interface AttendanceRecord {
   auditHistory: AuditLogEntry[];
   staleness: StageStalenessFlags;
 
-  // Agendamento da visita técnica de reforma — corrige o fluxo em que a Carla exigia
-  // ficha técnica completa (medidas, tecido, espuma) antes de encaminhar, causando
-  // desistência. Agora a Carla só identifica tipo de móvel + serviço desejado e
-  // encaminha para agendamento; a ficha técnica de verdade (reuseItems, foamInspection,
-  // fotos, analysisLimitations — todos já existentes) só é levantada durante a visita,
-  // pelo mesmo responsável que depois monta o orçamento (ver reviewCompleted). Ausente
-  // em atendimentos de fabricação nova (sem visita técnica equivalente) e em
-  // atendimentos criados antes desta correção.
+  // Agendamento da visita técnica (reforma e fabricação nova) — corrige o fluxo em
+  // que a Carla exigia ficha técnica completa (medidas, tecido, espuma, medidas do
+  // ambiente) antes de encaminhar, causando desistência. Agora a Carla só identifica
+  // tipo de móvel + serviço desejado e encaminha para agendamento; a ficha técnica de
+  // verdade (reuseItems/foamInspection/fotos para reforma; medidas reais do ambiente
+  // e projeto técnico para fabricação nova — todos já existentes) só é levantada
+  // durante a visita, pelo mesmo responsável que depois monta o orçamento (ver
+  // reviewCompleted / technicalDraftStatus). Ausente em atendimentos criados antes
+  // desta correção.
   visitScheduling?: VisitScheduling;
 
   // 14. Escritório Compartilhado & Mesas de Trabalho

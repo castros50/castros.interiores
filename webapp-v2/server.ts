@@ -463,23 +463,14 @@ function isAttendanceReadyForTechnicalHandoff(attendance: AttendanceRecord): {
   const hasDesiredService = Boolean(attendance.desiredService?.trim());
   if (!hasDesiredService) missingFields.push('serviço desejado');
 
-  // Reforma: achado real relatado pelo usuário — exigir medidas ou foto aqui travava
-  // o atendimento na Carla e causava desistência, mesmo sem precisar de nada técnico
-  // pra agendar a visita. A ficha técnica de verdade (medidas, tecido, densidade de
-  // espuma) só é levantada presencialmente, na visita — ver VisitScheduling. Carla só
-  // precisa saber que é reforma e o que o cliente quer (tipo de móvel + serviço).
-  // Fabricação nova continua exigindo medidas/foto e cidade, porque não existe uma
-  // "visita técnica" equivalente nesse fluxo — o projeto já nasce das referências.
-  if (attendance.requestType === 'fabricacao_nova') {
-    const hasMeasurements = Boolean(
-      attendance.approxMeasurements && attendance.approxMeasurements !== 'A definir'
-    );
-    const hasSavedPhoto = (attendance.photos || []).some((p) => p.uploadStatus === 'saved');
-    if (!hasMeasurements && !hasSavedPhoto) missingFields.push('medidas aproximadas ou ao menos uma foto');
-    const hasLocation = Boolean(attendance.city?.trim() || attendance.neighborhood?.trim());
-    if (!hasLocation) missingFields.push('cidade/bairro');
-  }
-
+  // Reforma e fabricação nova: achado real relatado pelo usuário — exigir medidas,
+  // foto ou cidade aqui travava o atendimento na Carla e causava desistência, mesmo
+  // sem precisar de nada técnico pra agendar a visita. A ficha técnica de verdade
+  // (medidas do ambiente, tecido, densidade de espuma, dimensões da peça nova) só é
+  // levantada presencialmente, na visita — ver VisitScheduling. Fabricação nova
+  // também precisa de visita técnica (medidas reais do ambiente onde a peça vai
+  // ficar), não só de reforma — por isso as duas usam o mesmo gate mínimo: tipo de
+  // móvel + serviço desejado.
   return { ready: missingFields.length === 0, missingFields };
 }
 
@@ -488,7 +479,7 @@ function isAttendanceReadyForTechnicalHandoff(attendance: AttendanceRecord): {
 // tecido, densidade de espuma) só é levantada presencialmente. Fabricação nova
 // não tem visita técnica equivalente, então fica sem este campo.
 function initializeVisitSchedulingIfNeeded(attendance: AttendanceRecord): void {
-  if (attendance.requestType !== 'reforma') return;
+  if (attendance.requestType !== 'reforma' && attendance.requestType !== 'fabricacao_nova') return;
   if (attendance.visitScheduling) return;
   const now = new Date().toISOString();
   attendance.visitScheduling = {
@@ -3070,7 +3061,7 @@ PRIMEIRO CONTATO: apresente-se como a Carla, da Castros Interiores — uma ofici
 
 SE FOR REFORMA (reparo/revestimento de peça que o cliente já tem): você NÃO precisa levantar ficha técnica nenhuma — nunca peça medidas exatas, escolha de tecido, densidade de espuma ou qualquer especificação técnica; isso só é levantado presencialmente, na visita técnica. Peça apenas uma descrição simples do que o cliente quer (tipo de móvel + serviço desejado, ex.: "reforma completa do sofá de 3 lugares") e, se o cliente tiver, uma foto — mas a AUSÊNCIA de foto também não deve impedir o atendimento de seguir. Assim que tiver tipo de móvel + serviço desejado, classifique como "reforma" e marque pronto para encaminhar — explique que um profissional vai agendar uma visita técnica para levantar medidas e detalhes. Nunca afirme que a visita já está confirmada, nem cite data/horário, antes do bloco de dados mostrar uma visita realmente agendada (data, horário e responsável definidos) — se o cliente perguntar quando será, diga que a equipe vai confirmar o agendamento e retornar. Exemplo de mensagem nesse momento: "Podemos ajudar com a reforma do seu sofá! Se tiver uma foto, pode mandar. Vou encaminhar seu pedido para agendarmos uma visita técnica, em que nosso profissional verifica as medidas e os detalhes necessários para preparar seu orçamento."
 
-SE FOR FABRICAÇÃO DE PEÇA NOVA (móvel sob medida, do zero): pergunte modelo/referência, medidas desejadas, fotos de referência e cidade. Quando já tiver isso, classifique como "fabricacao_nova" e marque pronto para encaminhar ao Lucas (projetos).
+SE FOR FABRICAÇÃO DE PEÇA NOVA (móvel sob medida, do zero): você também NÃO precisa levantar ficha técnica — nunca peça medidas exatas do ambiente, cidade ou fotos de referência como condição pra seguir; isso também é levantado presencialmente, na mesma visita técnica (o ambiente real precisa ser medido, não só o que o cliente descrever). Peça apenas modelo/referência do que o cliente imagina e o serviço desejado; se o cliente tiver foto de referência ou souber a cidade, ótimo, mas a ausência disso não impede o atendimento de seguir. Assim que tiver isso, classifique como "fabricacao_nova" e marque pronto para encaminhar — explique que um profissional vai agendar uma visita técnica pra medir o ambiente e confirmar os detalhes antes do projeto. Mesma regra de nunca afirmar visita confirmada sem data/horário/responsável já registrados.
 
 SE FOR PRODUTO PRONTO (item já fabricado e à venda, como almofadas, puffs, cadeiras avulsas, sacolas de passeio — não é feito sob medida nem precisa de projeto): confira o bloco "CATÁLOGO DE PRODUTOS PRONTOS (JULIANO)" nos dados reais. Se encontrar um item claramente compatível com o que o cliente pediu, responda DIRETO com nome, preço e se está em estoque — sem dizer que vai "confirmar com a equipe", porque essa informação já está disponível pra você agora. Se não encontrar nada compatível no catálogo, aí sim diga que vai verificar e retorna — nunca invente um produto, preço ou estoque que não esteja listado nesse bloco. Isto NUNCA é "reforma" nem "fabricacao_nova" — classifique como "compra_produto".
 REGRA MAIS IMPORTANTE SOBRE PRODUTO PRONTO — VOCÊ NÃO FECHA ESSA VENDA, SÓ IDENTIFICA E TRANSFERE: assim que o cliente demonstrar QUALQUER interesse real em levar um produto pronto específico (mesmo que ainda esteja decidindo cor/quantidade — não precisa esperar ele "fechar" de vez), diga claramente que vai te transferir para o Juliano, nosso responsável por produtos prontos, pra finalizar a compra com ele, e já marque readyForHandoff verdadeiro com um handoffSummary dizendo qual produto/quantidade. Você NUNCA conduz sozinha o fechamento de uma venda de produto pronto (negociar quantidade, forma de pagamento, confirmar o pedido) — isso trava o atendimento e é sempre do Juliano. Se o cliente só perguntou o preço por curiosidade, sem nenhum sinal de interesse em levar, pode responder e seguir a conversa normalmente sem transferir ainda.
@@ -7870,6 +7861,7 @@ async function startServer() {
           vs.history = [...(vs.history || []), { status: next, at: now, note }];
         }
       };
+      // Reforma: ficha concluída pelo Pedro, proposta elaborada, orçamento homologado.
       if (!before.reviewCompleted && updated.reviewCompleted) {
         bump('ficha_enviada', 'Ficha técnica concluída pelo responsável pela visita.');
       }
@@ -7877,6 +7869,24 @@ async function startServer() {
         bump('orcamento_enviado', 'Orçamento homologado e enviado ao cliente.');
       } else if ((before.proposals || []).length === 0 && (updated.proposals || []).length > 0) {
         bump('orcamento_em_elaboracao', 'Primeira proposta de reforma elaborada.');
+      }
+
+      // Fabricação nova: mesmos marcos, só que nos campos próprios do Lucas
+      // (technicalDraftStatus/planStatus/financialData) em vez de reviewCompleted/
+      // proposals/budget, que são exclusivos de reforma.
+      if (
+        before.manufacturingData?.technicalDraftStatus !== 'aprovado_responsavel' &&
+        updated.manufacturingData?.technicalDraftStatus === 'aprovado_responsavel'
+      ) {
+        bump('ficha_enviada', 'Projeto técnico aprovado pelo responsável pela visita.');
+      }
+      if (!before.financialData?.confirmedByResponsible && updated.financialData?.confirmedByResponsible) {
+        bump('orcamento_enviado', 'Orçamento homologado e enviado ao cliente.');
+      } else if (
+        before.manufacturingData?.planStatus !== 'Liberado pelo responsável' &&
+        updated.manufacturingData?.planStatus === 'Liberado pelo responsável'
+      ) {
+        bump('orcamento_em_elaboracao', 'Plano técnico liberado — formação de custo em andamento.');
       }
     }
 
