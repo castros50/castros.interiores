@@ -222,11 +222,11 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
               className="p-2 rounded-lg border border-[#D6CFC5]"
             />
           </div>
-          {!responsiblePhone.trim() && (
-            <p className="text-[11px] text-amber-700">
-              Sem WhatsApp informado, o profissional não recebe o aviso automático — precisa ser avisado manualmente.
-            </p>
-          )}
+          <p className="text-[11px] text-amber-700">
+            {responsiblePhone.trim()
+              ? 'O aviso automático só chega de verdade se o responsável já tiver conversado com o WhatsApp da Castros nas últimas 24h (regra da Meta para mensagem de texto livre) — se nunca conversou por lá, avise por telefone também.'
+              : 'Sem WhatsApp informado, o profissional não recebe o aviso automático — precisa ser avisado manualmente.'}
+          </p>
           <button
             type="button"
             onClick={handleConfirmScheduling}
@@ -252,7 +252,11 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
             <strong>{vs.responsibleName}</strong>.
           </p>
           {vs.responsiblePhone && vs.notificationSentAt && (
-            <p className="text-emerald-700">✓ Aviso de WhatsApp enviado ao responsável.</p>
+            <p className="text-amber-700">
+              ✓ Mensagem de WhatsApp enviada — mas só chega de verdade se {vs.responsibleName} já tiver uma conversa
+              aberta com o WhatsApp da Castros (mandou mensagem pro nosso número nas últimas 24h). Se ele nunca
+              conversou com a gente por lá, avise por telefone também pra garantir.
+            </p>
           )}
           {vs.responsiblePhone && vs.notificationError && (
             <p className="text-red-700">⚠ Falha ao enviar o aviso de WhatsApp: {vs.notificationError}</p>
