@@ -55,6 +55,7 @@ import {
 import { CameraModal } from './CameraModal';
 import { ResilientImage, PhotoLightboxModal, ZoomIn } from './ResilientImage';
 import { AttendanceClosurePanel } from './AttendanceClosurePanel';
+import { VisitSchedulingPanel } from './VisitSchedulingPanel';
 import { MaterialCatalogLinkBadge } from './MaterialCatalogLinkBadge';
 
 interface AttendanceWorkspaceProps {
@@ -859,6 +860,10 @@ export const AttendanceWorkspace: React.FC<AttendanceWorkspaceProps> = ({
         defaultOperatorName={attendance.reviewerName || undefined}
         onUpdateOrder={(updated) => onUpdateDraft(updated)}
       />
+
+      {attendance.visitScheduling && (
+        <VisitSchedulingPanel attendance={attendance} onUpdateOrder={(updated) => onUpdateDraft(updated)} />
+      )}
 
       {/* Banners for Staleness / Configuration / Errors */}
       {!geminiConfigured && (

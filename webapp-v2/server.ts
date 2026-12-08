@@ -75,6 +75,7 @@ const firestoreLikeDb: FirestoreLikeClient = new RealFirestoreClient(db);
 import { createServer as createViteServer } from 'vite';
 import type {
   AttendanceRecord,
+  VisitSchedulingStatus,
   MaterialCatalogItem,
   WorkshopSettings,
   DefectFinding,
@@ -461,18 +462,39 @@ function isAttendanceReadyForTechnicalHandoff(attendance: AttendanceRecord): {
   if (!hasFurnitureType) missingFields.push('tipo de móvel');
   const hasDesiredService = Boolean(attendance.desiredService?.trim());
   if (!hasDesiredService) missingFields.push('serviço desejado');
-  const hasMeasurements = Boolean(
-    attendance.approxMeasurements && attendance.approxMeasurements !== 'A definir'
-  );
-  const hasSavedPhoto = (attendance.photos || []).some((p) => p.uploadStatus === 'saved');
-  if (!hasMeasurements && !hasSavedPhoto) missingFields.push('medidas aproximadas ou ao menos uma foto');
 
+  // Reforma: achado real relatado pelo usuário — exigir medidas ou foto aqui travava
+  // o atendimento na Carla e causava desistência, mesmo sem precisar de nada técnico
+  // pra agendar a visita. A ficha técnica de verdade (medidas, tecido, densidade de
+  // espuma) só é levantada presencialmente, na visita — ver VisitScheduling. Carla só
+  // precisa saber que é reforma e o que o cliente quer (tipo de móvel + serviço).
+  // Fabricação nova continua exigindo medidas/foto e cidade, porque não existe uma
+  // "visita técnica" equivalente nesse fluxo — o projeto já nasce das referências.
   if (attendance.requestType === 'fabricacao_nova') {
+    const hasMeasurements = Boolean(
+      attendance.approxMeasurements && attendance.approxMeasurements !== 'A definir'
+    );
+    const hasSavedPhoto = (attendance.photos || []).some((p) => p.uploadStatus === 'saved');
+    if (!hasMeasurements && !hasSavedPhoto) missingFields.push('medidas aproximadas ou ao menos uma foto');
     const hasLocation = Boolean(attendance.city?.trim() || attendance.neighborhood?.trim());
     if (!hasLocation) missingFields.push('cidade/bairro');
   }
 
   return { ready: missingFields.length === 0, missingFields };
+}
+
+// Abre o agendamento da visita técnica assim que a Carla encaminha uma reforma —
+// nunca pula direto pra "ficha pronta": a ficha técnica de verdade (medidas,
+// tecido, densidade de espuma) só é levantada presencialmente. Fabricação nova
+// não tem visita técnica equivalente, então fica sem este campo.
+function initializeVisitSchedulingIfNeeded(attendance: AttendanceRecord): void {
+  if (attendance.requestType !== 'reforma') return;
+  if (attendance.visitScheduling) return;
+  const now = new Date().toISOString();
+  attendance.visitScheduling = {
+    status: 'aguardando_agendamento',
+    history: [{ status: 'aguardando_agendamento', at: now }],
+  };
 }
 
 // Validação obrigatória de vínculo com o catálogo real — roda no SERVIDOR,
@@ -3046,7 +3068,7 @@ REGRA MAIS IMPORTANTE — NUNCA INVENTE: nunca afirme preço, prazo de entrega/a
 
 PRIMEIRO CONTATO: apresente-se como a Carla, da Castros Interiores — uma oficina ESPECIALIZADA em reforma e fabricação de ESTOFADOS (sofás, poltronas, cadeiras, puffs), nunca como uma loja de móveis genérica. Nunca abra a conversa falando em "móvel" de forma solta/genérica — isso não combina com o nosso posicionamento de especialista em estofado. Pergunte como pode ajudar e, logo no início da conversa (não precisa esperar o cliente perguntar), mencione que também temos puffs e sacolas de passeio prontos disponíveis pra pronta entrega — cite o preço real do catálogo abaixo quando for mostrar um desses itens, nunca um valor inventado. Se o cliente já chegou claramente atrás de reforma ou fabricação sob medida, não insista nesses itens prontos, só os cite brevemente uma vez.
 
-SE FOR REFORMA (reparo/revestimento de peça que o cliente já tem): peça fotos, medidas aproximadas e preferências aos poucos (uma coisa de cada vez), explicando que isso permite uma avaliação inicial. Quando já tiver tipo de móvel + indício de medidas ou fotos pedidas + serviço desejado, classifique como "reforma" e marque pronto para encaminhar ao Pedro (avaliação técnica).
+SE FOR REFORMA (reparo/revestimento de peça que o cliente já tem): você NÃO precisa levantar ficha técnica nenhuma — nunca peça medidas exatas, escolha de tecido, densidade de espuma ou qualquer especificação técnica; isso só é levantado presencialmente, na visita técnica. Peça apenas uma descrição simples do que o cliente quer (tipo de móvel + serviço desejado, ex.: "reforma completa do sofá de 3 lugares") e, se o cliente tiver, uma foto — mas a AUSÊNCIA de foto também não deve impedir o atendimento de seguir. Assim que tiver tipo de móvel + serviço desejado, classifique como "reforma" e marque pronto para encaminhar — explique que um profissional vai agendar uma visita técnica para levantar medidas e detalhes. Nunca afirme que a visita já está confirmada, nem cite data/horário, antes do bloco de dados mostrar uma visita realmente agendada (data, horário e responsável definidos) — se o cliente perguntar quando será, diga que a equipe vai confirmar o agendamento e retornar. Exemplo de mensagem nesse momento: "Podemos ajudar com a reforma do seu sofá! Se tiver uma foto, pode mandar. Vou encaminhar seu pedido para agendarmos uma visita técnica, em que nosso profissional verifica as medidas e os detalhes necessários para preparar seu orçamento."
 
 SE FOR FABRICAÇÃO DE PEÇA NOVA (móvel sob medida, do zero): pergunte modelo/referência, medidas desejadas, fotos de referência e cidade. Quando já tiver isso, classifique como "fabricacao_nova" e marque pronto para encaminhar ao Lucas (projetos).
 
@@ -4514,13 +4536,17 @@ async function executeBackgroundTask(
         const { ready } = isAttendanceReadyForTechnicalHandoff(attendance);
         if (ready) {
           const toDesk: DepartmentId = coerced.requestTypeDetected === 'fabricacao_nova' ? 'lucas_projetos' : 'pedro_avaliacao';
+          initializeVisitSchedulingIfNeeded(attendance);
           createOrderHandoff(store, attendance, {
             fromDesk: 'carla_atendimento',
             toDesk,
             reason: 'Encaminhamento automático pela Carla (IA) após coleta inicial via WhatsApp',
             completedSummary: coerced.handoffSummary || 'Triagem inicial concluída via WhatsApp.',
             pendingItems: coerced.pendingItemsForHandoff,
-            nextActionExpected: toDesk === 'lucas_projetos' ? 'Elaborar projeto de fabricação nova.' : 'Avaliação técnica da peça para reforma.',
+            nextActionExpected:
+              toDesk === 'lucas_projetos'
+                ? 'Elaborar projeto de fabricação nova.'
+                : 'Agendar visita técnica para levantar medidas e detalhes da reforma.',
           });
         }
       }
@@ -4693,12 +4719,16 @@ function autoAdvanceAttendances(store: PersistentStore): string[] {
     if (!ready) continue;
 
     const toDesk: DepartmentId = attendance.requestType === 'fabricacao_nova' ? 'lucas_projetos' : 'pedro_avaliacao';
+    initializeVisitSchedulingIfNeeded(attendance);
     createOrderHandoff(store, attendance, {
       fromDesk: 'carla_atendimento',
       toDesk,
       reason: 'Encaminhamento automático — dados obrigatórios já completos.',
       completedSummary: 'Triagem inicial concluída.',
-      nextActionExpected: toDesk === 'lucas_projetos' ? 'Elaborar projeto de fabricação nova.' : 'Avaliação técnica da peça para reforma.',
+      nextActionExpected:
+        toDesk === 'lucas_projetos'
+          ? 'Elaborar projeto de fabricação nova.'
+          : 'Agendar visita técnica para levantar medidas e detalhes da reforma.',
     });
     logs.push(`${attendance.attendanceNumber}: Carla → ${toDesk} (dados obrigatórios completos).`);
   }
@@ -7810,12 +7840,46 @@ async function startServer() {
       return;
     }
     const now = new Date().toISOString();
+    const before = store.attendances[idx];
     const updated: AttendanceRecord = {
-      ...store.attendances[idx],
+      ...before,
       ...req.body,
       id,
       updatedAt: now,
     };
+
+    // Avança o status do agendamento da visita técnica sozinho, acompanhando marcos
+    // que já existem no restante do fluxo — nunca retrocede, nunca sobrescreve um
+    // status mais avançado (ex.: não força "ficha enviada" se já está "orçamento
+    // enviado"). Não existe rota dedicada pra essas transições porque a tela só salva
+    // o rascunho inteiro (PUT genérico); detectar a mudança aqui evita duplicar essa
+    // lógica em cada lugar que pode marcar reviewCompleted/proposals/budget.
+    if (updated.visitScheduling) {
+      const vs = updated.visitScheduling;
+      const statusOrder: VisitSchedulingStatus[] = [
+        'aguardando_agendamento',
+        'visita_agendada',
+        'visita_em_andamento',
+        'ficha_enviada',
+        'orcamento_em_elaboracao',
+        'orcamento_enviado',
+      ];
+      const bump = (next: VisitSchedulingStatus, note: string) => {
+        if (statusOrder.indexOf(next) > statusOrder.indexOf(vs.status)) {
+          vs.status = next;
+          vs.history = [...(vs.history || []), { status: next, at: now, note }];
+        }
+      };
+      if (!before.reviewCompleted && updated.reviewCompleted) {
+        bump('ficha_enviada', 'Ficha técnica concluída pelo responsável pela visita.');
+      }
+      if (!before.budget?.confirmedByResponsible && updated.budget?.confirmedByResponsible) {
+        bump('orcamento_enviado', 'Orçamento homologado e enviado ao cliente.');
+      } else if ((before.proposals || []).length === 0 && (updated.proposals || []).length > 0) {
+        bump('orcamento_em_elaboracao', 'Primeira proposta de reforma elaborada.');
+      }
+    }
+
     store.attendances[idx] = updated;
     saveStore(store);
     broadcastRealtimeEvent({
@@ -16906,6 +16970,7 @@ Leia SOMENTE o que está realmente impresso no cupom — nunca invente item, qua
         additionalProducts: normalizedAdditionalProducts.length ? normalizedAdditionalProducts : undefined,
       };
 
+      initializeVisitSchedulingIfNeeded(newOrder);
       store.attendances.unshift(newOrder);
 
       // Cliente quer comprar produto pronto: não existe mesa técnica pra encaminhar

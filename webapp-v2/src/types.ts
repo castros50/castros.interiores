@@ -1011,6 +1011,38 @@ export interface ComplaintEntry {
   relatedHandoffId?: string;
 }
 
+export type VisitSchedulingStatus =
+  | 'aguardando_agendamento'
+  | 'visita_agendada'
+  | 'visita_em_andamento'
+  | 'ficha_enviada'
+  | 'orcamento_em_elaboracao'
+  | 'orcamento_enviado';
+
+export interface VisitSchedulingHistoryEntry {
+  status: VisitSchedulingStatus;
+  at: string;
+  actor?: string;
+  note?: string;
+}
+
+export interface VisitScheduling {
+  status: VisitSchedulingStatus;
+  // Confirmados manualmente pelo responsável pelo agendamento antes de marcar
+  // "visita agendada" — nunca informado ao cliente como confirmado antes disso.
+  addressConfirmed?: boolean;
+  clientAvailabilityConfirmed?: boolean;
+  scheduledDate?: string; // YYYY-MM-DD
+  scheduledTime?: string; // HH:MM
+  responsibleName?: string;
+  notes?: string;
+  // Preenchido pelo Pedro quando falta informação indispensável da visita pra montar
+  // o orçamento — registra a pendência e volta a pedir complemento ao responsável
+  // pela visita, sem duplicar atendimento nem perder o que já foi preenchido.
+  pendingClarificationNote?: string;
+  history: VisitSchedulingHistoryEntry[];
+}
+
 export interface AttendanceRecord {
   id: string;
   ownerId: string;
@@ -1110,6 +1142,16 @@ export interface AttendanceRecord {
   hiddenDamages: HiddenDamageAddendum[];
   auditHistory: AuditLogEntry[];
   staleness: StageStalenessFlags;
+
+  // Agendamento da visita técnica de reforma — corrige o fluxo em que a Carla exigia
+  // ficha técnica completa (medidas, tecido, espuma) antes de encaminhar, causando
+  // desistência. Agora a Carla só identifica tipo de móvel + serviço desejado e
+  // encaminha para agendamento; a ficha técnica de verdade (reuseItems, foamInspection,
+  // fotos, analysisLimitations — todos já existentes) só é levantada durante a visita,
+  // pelo mesmo responsável que depois monta o orçamento (ver reviewCompleted). Ausente
+  // em atendimentos de fabricação nova (sem visita técnica equivalente) e em
+  // atendimentos criados antes desta correção.
+  visitScheduling?: VisitScheduling;
 
   // 14. Escritório Compartilhado & Mesas de Trabalho
   orderType?: OrderType; // 'Reforma' | 'Fabricação'
