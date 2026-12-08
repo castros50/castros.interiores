@@ -52,11 +52,41 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
   const [scheduledTime, setScheduledTime] = useState(vs?.scheduledTime || '');
   const [clarificationNote, setClarificationNote] = useState('');
   const [fullAddressDraft, setFullAddressDraft] = useState(attendance.fullAddress || '');
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   if (!vs) return null;
 
+  // Salva direto no servidor (PUT /api/attendances/:id) em vez de só chamar
+  // onUpdateOrder — em algumas telas esse callback só atualiza o estado local em
+  // memória (ex.: rascunho do atendimento), sem persistir nada. As ações deste
+  // painel (confirmar agendamento, iniciar/encerrar visita) são decisões já
+  // tomadas, não rascunho — precisam gravar de verdade assim que confirmadas,
+  // senão um F5 perde tudo e o aviso automático de WhatsApp (que depende dessa
+  // mesma rota) nunca dispara.
+  const persist = async (updated: AttendanceRecord) => {
+    setIsSaving(true);
+    setSaveError(null);
+    try {
+      const res = await fetch(`/api/attendances/${updated.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(updated),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.attendance) {
+        throw new Error(data.error || 'Falha ao salvar no servidor.');
+      }
+      onUpdateOrder(data.attendance);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : 'Erro de comunicação ao salvar.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   const handleSaveAddress = () => {
-    onUpdateOrder({ ...attendance, fullAddress: fullAddressDraft.trim() });
+    persist({ ...attendance, fullAddress: fullAddressDraft.trim() });
   };
 
   const pushHistory = (status: VisitSchedulingStatus, note?: string) => ({
@@ -67,7 +97,7 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
 
   const handleConfirmScheduling = () => {
     if (!addressConfirmed || !availabilityConfirmed || !responsibleName.trim() || !scheduledDate || !scheduledTime) return;
-    onUpdateOrder({
+    persist({
       ...attendance,
       visitScheduling: {
         ...pushHistory('visita_agendada', `Visita agendada para ${scheduledDate} ${scheduledTime} com ${responsibleName.trim()}.`),
@@ -82,12 +112,12 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
   };
 
   const handleStartVisit = () => {
-    onUpdateOrder({ ...attendance, visitScheduling: pushHistory('visita_em_andamento', 'Visita iniciada.') });
+    persist({ ...attendance, visitScheduling: pushHistory('visita_em_andamento', 'Visita iniciada.') });
   };
 
   const handleRegisterClarification = () => {
     if (!clarificationNote.trim()) return;
-    onUpdateOrder({
+    persist({
       ...attendance,
       visitScheduling: { ...vs, pendingClarificationNote: clarificationNote.trim() },
     });
@@ -95,7 +125,7 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
   };
 
   const handleClearClarification = () => {
-    onUpdateOrder({ ...attendance, visitScheduling: { ...vs, pendingClarificationNote: undefined } });
+    persist({ ...attendance, visitScheduling: { ...vs, pendingClarificationNote: undefined } });
   };
 
   return (
@@ -109,6 +139,12 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
           {STATUS_LABELS[vs.status]}
         </span>
       </div>
+
+      {saveError && (
+        <p className="text-xs text-red-700 bg-red-50 border border-red-300 rounded-lg p-2.5">
+          ⚠ {saveError} — tente de novo antes de sair da tela, senão essa ação não fica salva.
+        </p>
+      )}
 
       {/* Cabeçalho com contato e endereço do cliente — pra quem for fazer a visita
           (ou mandar aviso pro responsável) ter tudo à mão sem precisar procurar na
@@ -194,10 +230,17 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
           <button
             type="button"
             onClick={handleConfirmScheduling}
-            disabled={!addressConfirmed || !availabilityConfirmed || !responsibleName.trim() || !scheduledDate || !scheduledTime}
+            disabled={
+              isSaving ||
+              !addressConfirmed ||
+              !availabilityConfirmed ||
+              !responsibleName.trim() ||
+              !scheduledDate ||
+              !scheduledTime
+            }
             className="px-3.5 py-2 rounded-lg bg-[#9A7138] hover:bg-[#845E2B] disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5"
           >
-            <CheckCircle2 className="w-3.5 h-3.5" /> Confirmar Agendamento
+            <CheckCircle2 className="w-3.5 h-3.5" /> {isSaving ? 'Salvando...' : 'Confirmar Agendamento'}
           </button>
         </div>
       )}
@@ -217,9 +260,10 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
           <button
             type="button"
             onClick={handleStartVisit}
-            className="px-3.5 py-2 rounded-lg bg-[#9A7138] hover:bg-[#845E2B] text-white text-xs font-semibold"
+            disabled={isSaving}
+            className="px-3.5 py-2 rounded-lg bg-[#9A7138] hover:bg-[#845E2B] disabled:opacity-40 text-white text-xs font-semibold"
           >
-            Iniciar Visita
+            {isSaving ? 'Salvando...' : 'Iniciar Visita'}
           </button>
         </div>
       )}
@@ -285,9 +329,10 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
           <button
             type="button"
             onClick={handleClearClarification}
-            className="px-2.5 py-1 rounded-lg border border-amber-300 text-amber-800 text-[11px] font-semibold"
+            disabled={isSaving}
+            className="px-2.5 py-1 rounded-lg border border-amber-300 text-amber-800 text-[11px] font-semibold disabled:opacity-40"
           >
-            Marcar como resolvida
+            {isSaving ? 'Salvando...' : 'Marcar como resolvida'}
           </button>
         </div>
       ) : (
@@ -303,10 +348,10 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
             <button
               type="button"
               onClick={handleRegisterClarification}
-              disabled={!clarificationNote.trim()}
+              disabled={isSaving || !clarificationNote.trim()}
               className="px-2.5 py-2 rounded-lg border border-[#D6CFC5] text-[#57534E] disabled:opacity-40 text-[11px] font-semibold whitespace-nowrap"
             >
-              Registrar pendência
+              {isSaving ? 'Salvando...' : 'Registrar pendência'}
             </button>
           </div>
         )
