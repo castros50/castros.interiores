@@ -1035,6 +1035,11 @@ export interface VisitScheduling {
   scheduledDate?: string; // YYYY-MM-DD
   scheduledTime?: string; // HH:MM
   responsibleName?: string;
+  // WhatsApp do profissional responsável pela visita — usado só pra mandar o aviso
+  // automático de agendamento (endereço, data, horário); nunca exibido ao cliente.
+  responsiblePhone?: string;
+  notificationSentAt?: string;
+  notificationError?: string;
   notes?: string;
   // Preenchido pelo Pedro quando falta informação indispensável da visita pra montar
   // o orçamento — registra a pendência e volta a pedir complemento ao responsável

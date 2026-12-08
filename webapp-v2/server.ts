@@ -7822,7 +7822,7 @@ async function startServer() {
 
 
   // Update attendance
-  app.put('/api/attendances/:id', (req, res) => {
+  app.put('/api/attendances/:id', async (req, res) => {
     const store = loadStore();
     const { id } = req.params;
     const idx = store.attendances.findIndex((a) => a.id === id);
@@ -7887,6 +7887,40 @@ async function startServer() {
         updated.manufacturingData?.planStatus === 'Liberado pelo responsável'
       ) {
         bump('orcamento_em_elaboracao', 'Plano técnico liberado — formação de custo em andamento.');
+      }
+    }
+
+    // Visita acabou de ser confirmada (ainda não estava "visita_agendada" antes desta
+    // atualização) e há um telefone do responsável: avisa ele por WhatsApp sozinho, sem
+    // depender de alguém copiar endereço/data/hora manualmente. Falha de envio (ex.:
+    // integração não configurada) não deve travar o salvamento do agendamento — só fica
+    // registrada em notificationError pra tela mostrar.
+    if (
+      before.visitScheduling?.status !== 'visita_agendada' &&
+      updated.visitScheduling?.status === 'visita_agendada' &&
+      updated.visitScheduling.responsiblePhone
+    ) {
+      const vs = updated.visitScheduling;
+      const addressParts = [updated.fullAddress, updated.neighborhood, updated.city].filter(Boolean);
+      const addressLine = addressParts.length > 0 ? addressParts.join(', ') : 'Endereço a confirmar com o cliente';
+      const message = [
+        `Visita técnica agendada — ${updated.clientName}`,
+        `Data: ${vs.scheduledDate || 'a confirmar'} às ${vs.scheduledTime || 'a confirmar'}`,
+        `Endereço: ${addressLine}`,
+        `Peça: ${updated.furnitureType} — ${updated.desiredService}`,
+        `Telefone do cliente: ${updated.clientPhone}`,
+      ].join('\n');
+      const phoneDigits = buildWhatsAppClickDigits(vs.responsiblePhone);
+      if (phoneDigits) {
+        const result = await sendWhatsAppMessage(phoneDigits, message);
+        if (result.ok) {
+          vs.notificationSentAt = now;
+          vs.notificationError = undefined;
+        } else {
+          vs.notificationError = result.errorMessage || 'Falha ao enviar o aviso de WhatsApp.';
+        }
+      } else {
+        vs.notificationError = 'Telefone do responsável inválido — não foi possível enviar o aviso.';
       }
     }
 

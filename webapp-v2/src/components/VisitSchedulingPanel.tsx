@@ -47,6 +47,7 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
   const [addressConfirmed, setAddressConfirmed] = useState(vs?.addressConfirmed || false);
   const [availabilityConfirmed, setAvailabilityConfirmed] = useState(vs?.clientAvailabilityConfirmed || false);
   const [responsibleName, setResponsibleName] = useState(vs?.responsibleName || '');
+  const [responsiblePhone, setResponsiblePhone] = useState(vs?.responsiblePhone || '');
   const [scheduledDate, setScheduledDate] = useState(vs?.scheduledDate || '');
   const [scheduledTime, setScheduledTime] = useState(vs?.scheduledTime || '');
   const [clarificationNote, setClarificationNote] = useState('');
@@ -73,6 +74,7 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
         addressConfirmed,
         clientAvailabilityConfirmed: availabilityConfirmed,
         responsibleName: responsibleName.trim(),
+        responsiblePhone: responsiblePhone.trim() || undefined,
         scheduledDate,
         scheduledTime,
       },
@@ -156,12 +158,19 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
             />
             <UserCheck className="w-3.5 h-3.5 text-[#9A7138]" /> Disponibilidade do cliente confirmada
           </label>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <input
               type="text"
               value={responsibleName}
               onChange={(e) => setResponsibleName(e.target.value)}
               placeholder="Profissional responsável"
+              className="p-2 rounded-lg border border-[#D6CFC5]"
+            />
+            <input
+              type="text"
+              value={responsiblePhone}
+              onChange={(e) => setResponsiblePhone(e.target.value)}
+              placeholder="WhatsApp do responsável (opcional, p/ aviso automático)"
               className="p-2 rounded-lg border border-[#D6CFC5]"
             />
             <input
@@ -177,6 +186,11 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
               className="p-2 rounded-lg border border-[#D6CFC5]"
             />
           </div>
+          {!responsiblePhone.trim() && (
+            <p className="text-[11px] text-amber-700">
+              Sem WhatsApp informado, o profissional não recebe o aviso automático — precisa ser avisado manualmente.
+            </p>
+          )}
           <button
             type="button"
             onClick={handleConfirmScheduling}
@@ -194,6 +208,12 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
             Visita agendada para <strong>{vs.scheduledDate}</strong> às <strong>{vs.scheduledTime}</strong>, com{' '}
             <strong>{vs.responsibleName}</strong>.
           </p>
+          {vs.responsiblePhone && vs.notificationSentAt && (
+            <p className="text-emerald-700">✓ Aviso de WhatsApp enviado ao responsável.</p>
+          )}
+          {vs.responsiblePhone && vs.notificationError && (
+            <p className="text-red-700">⚠ Falha ao enviar o aviso de WhatsApp: {vs.notificationError}</p>
+          )}
           <button
             type="button"
             onClick={handleStartVisit}
