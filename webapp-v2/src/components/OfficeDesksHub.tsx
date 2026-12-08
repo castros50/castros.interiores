@@ -49,6 +49,66 @@ import { CarlaOrderPanel } from './CarlaOrderPanel';
 import { PedroAvaliacaoDesk } from './PedroAvaliacaoDesk';
 import { JulianoVendasDesk } from './JulianoVendasDesk';
 import { HenriqueProducaoDesk } from './HenriqueProducaoDesk';
+import { VisitSchedulingPanel } from './VisitSchedulingPanel';
+import { ResilientImage } from './ResilientImage';
+
+// Ficha levantada na visita (fotos + medidas/observações já coletadas pela Carla ou
+// pelo próprio profissional) — mostrada em somente leitura na mesa do Pedro/Lucas no
+// Escritório, que é a tela que as duas pessoas realmente usam no dia a dia. Sem isto,
+// quem chegasse aqui via Escritório não via nada do que foi registrado na visita (as
+// fotos e medidas só apareciam na aba Atendimentos, que não é a tela de trabalho real).
+const VisitFichaSummary: React.FC<{ order: AttendanceRecord }> = ({ order }) => {
+  const hasMeasurements = Boolean(order.workshopConfirmedMeasurements || order.approxMeasurements);
+  if (order.photos.length === 0 && !hasMeasurements && !order.reportedDefects) return null;
+  return (
+    <div className="p-4 rounded-xl bg-white border border-[#E5DEC9] space-y-3">
+      <h4 className="font-bold text-xs uppercase tracking-wider text-[#181512]">
+        Ficha Levantada na Visita
+      </h4>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-1.5 text-xs text-[#181512]">
+        {order.workshopConfirmedMeasurements && (
+          <span>
+            <strong>Medidas conferidas:</strong> {order.workshopConfirmedMeasurements}
+          </span>
+        )}
+        {!order.workshopConfirmedMeasurements && order.approxMeasurements && (
+          <span>
+            <strong>Medidas informadas pelo cliente:</strong> {order.approxMeasurements}
+          </span>
+        )}
+        {order.reportedDefects && (
+          <span>
+            <strong>Defeitos relatados:</strong> {order.reportedDefects}
+          </span>
+        )}
+        {order.fabricAndComfortPreference && (
+          <span>
+            <strong>Preferência de tecido/conforto:</strong> {order.fabricAndComfortPreference}
+          </span>
+        )}
+      </div>
+      {order.photos.length > 0 && (
+        <div>
+          <p className="text-[11px] font-semibold text-[#6B6257] mb-1.5">
+            Fotos registradas ({order.photos.length})
+          </p>
+          <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-6 gap-2">
+            {order.photos.map((photo) => (
+              <div key={photo.id} className="relative aspect-square rounded-lg overflow-hidden bg-[#EDE7DC]">
+                <ResilientImage
+                  src={photo.imageUrl || photo.thumbnailDataUrl || ''}
+                  alt={`${photo.code} - ${photo.caption}`}
+                  className="w-full h-full object-cover"
+                  fallbackTitle={photo.code}
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
 
 interface OfficeDesksHubProps {
   attendances: AttendanceRecord[];
@@ -949,20 +1009,38 @@ export const OfficeDesksHub: React.FC<OfficeDesksHubProps> = ({
 
           {/* RENDERIZAÇÃO DA MESA ESPECÍFICA */}
           {selectedDeskId === 'lucas_projetos' && (
-            <LucasManufacturingDesk
-              order={activeOrder}
-              materialsCatalog={materialsCatalog}
-              settings={settings}
-              onUpdateOrder={onUpdateAttendance}
-              onRequestHandoff={(orderId, toDesk, reason) => {
-                const target = attendances.find((a) => a.id === orderId);
-                if (target) handleOpenTransfer(target, toDesk);
-              }}
-              onOpenFullWorkflow={() => {
-                onSelectAttendance(activeOrder.id);
-                onNavigateTab('painel');
-              }}
-            />
+            <div className="space-y-4">
+              {activeOrder.visitScheduling && (
+                <VisitSchedulingPanel
+                  attendance={activeOrder}
+                  onUpdateOrder={onUpdateAttendance}
+                  onGoToStep={(step) => {
+                    // Não usa onJumpToStep aqui: ele lê o activeAttendance de fora
+                    // (closure do App.tsx), que ainda não reflete a seleção feita
+                    // nesta mesma função — client acabaria sem mudar de etapa.
+                    // Atualiza currentStep direto no mesmo objeto já em mãos.
+                    onUpdateAttendance({ ...activeOrder, currentStep: step });
+                    onSelectAttendance(activeOrder.id);
+                    onNavigateTab('painel');
+                  }}
+                />
+              )}
+              <VisitFichaSummary order={activeOrder} />
+              <LucasManufacturingDesk
+                order={activeOrder}
+                materialsCatalog={materialsCatalog}
+                settings={settings}
+                onUpdateOrder={onUpdateAttendance}
+                onRequestHandoff={(orderId, toDesk, reason) => {
+                  const target = attendances.find((a) => a.id === orderId);
+                  if (target) handleOpenTransfer(target, toDesk);
+                }}
+                onOpenFullWorkflow={() => {
+                  onSelectAttendance(activeOrder.id);
+                  onNavigateTab('painel');
+                }}
+              />
+            </div>
           )}
 
           {selectedDeskId === 'mila_financeiro' && (
@@ -1038,12 +1116,30 @@ export const OfficeDesksHub: React.FC<OfficeDesksHubProps> = ({
           )}
 
           {selectedDeskId === 'pedro_avaliacao' && (
-            <PedroAvaliacaoDesk
-              order={activeOrder}
-              materialsCatalog={materialsCatalog}
-              settings={settings}
-              onUpdateOrder={onUpdateAttendance}
-            />
+            <div className="space-y-4">
+              {activeOrder.visitScheduling && (
+                <VisitSchedulingPanel
+                  attendance={activeOrder}
+                  onUpdateOrder={onUpdateAttendance}
+                  onGoToStep={(step) => {
+                    // Não usa onJumpToStep aqui: ele lê o activeAttendance de fora
+                    // (closure do App.tsx), que ainda não reflete a seleção feita
+                    // nesta mesma função — client acabaria sem mudar de etapa.
+                    // Atualiza currentStep direto no mesmo objeto já em mãos.
+                    onUpdateAttendance({ ...activeOrder, currentStep: step });
+                    onSelectAttendance(activeOrder.id);
+                    onNavigateTab('painel');
+                  }}
+                />
+              )}
+              <VisitFichaSummary order={activeOrder} />
+              <PedroAvaliacaoDesk
+                order={activeOrder}
+                materialsCatalog={materialsCatalog}
+                settings={settings}
+                onUpdateOrder={onUpdateAttendance}
+              />
+            </div>
           )}
 
           {/* Mesas de Atendimento (Carla), Avaliação (Pedro), Compras (Ana) ou Marketing (Júlia) */}
