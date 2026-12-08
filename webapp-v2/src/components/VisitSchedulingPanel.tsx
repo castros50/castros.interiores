@@ -225,29 +225,41 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
       )}
 
       {vs.status === 'visita_em_andamento' && (
-        <div className="space-y-2 text-xs">
+        <div className="space-y-2.5 text-xs">
           <p className="text-[#181512]">
             Visita em andamento com <strong>{vs.responsibleName}</strong>.{' '}
             {attendance.requestType === 'fabricacao_nova' ? (
               <>
-                Preencha as medidas reais do ambiente e o projeto técnico mais abaixo nesta tela e marque "Aprovado
-                pelo Responsável" ao terminar — isso envia a ficha ao Lucas automaticamente.
+                1) Registre fotos e medidas reais do ambiente. 2) Monte o projeto técnico. 3) Ao terminar, clique em{' '}
+                <strong>&quot;Aprovar Projeto Técnico&quot;</strong> (Etapa 04 — Revisão do Responsável) — é isso que
+                encerra a visita e envia a ficha ao Lucas.
               </>
             ) : (
               <>
-                Preencha a ficha técnica (medidas, fotos, reaproveitamento, espuma) mais abaixo nesta tela e marque
-                "Revisão concluída" ao terminar — isso envia a ficha ao Pedro automaticamente.
+                1) Registre fotos, medidas e o estado do estofado. 2) Preencha o reaproveitamento e a espuma. 3) Ao
+                terminar, clique em <strong>&quot;Confirmar Revisão do Responsável&quot;</strong> (Etapa 04 — Revisão
+                do Responsável) — é isso que encerra a visita e envia a ficha ao Pedro.
               </>
             )}
           </p>
           {onGoToStep && (
-            <button
-              type="button"
-              onClick={() => onGoToStep(2)}
-              className="px-3.5 py-2 rounded-lg bg-[#9A7138] hover:bg-[#845E2B] text-white text-xs font-semibold"
-            >
-              Ir para Preenchimento da Visita (Fotos e Ficha)
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => onGoToStep(2)}
+                className="px-3.5 py-2 rounded-lg border border-[#D6CFC5] text-[#1C1917] text-xs font-semibold"
+              >
+                1. Ir para Fotos e Medidas (Etapa 02)
+              </button>
+              <button
+                type="button"
+                onClick={() => onGoToStep(4)}
+                className="px-3.5 py-2 rounded-lg bg-[#9A7138] hover:bg-[#845E2B] text-white text-xs font-semibold"
+              >
+                2. Encerrar Visita e Enviar ao{' '}
+                {attendance.requestType === 'fabricacao_nova' ? 'Lucas' : 'Pedro'} (Etapa 04)
+              </button>
+            </div>
           )}
         </div>
       )}
