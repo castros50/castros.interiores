@@ -181,6 +181,7 @@ export const OfficeDesksHub: React.FC<OfficeDesksHubProps> = ({
   const [newMeasurements, setNewMeasurements] = useState('');
   const [newDesiredService, setNewDesiredService] = useState('');
   const [isCreatingOrder, setIsCreatingOrder] = useState(false);
+  const [createOrderError, setCreateOrderError] = useState<string | null>(null);
   const [categorizeModalOpen, setCategorizeModalOpen] = useState(false);
   const [orderToCategorize, setOrderToCategorize] = useState<AttendanceRecord | null>(null);
 
@@ -441,6 +442,7 @@ export const OfficeDesksHub: React.FC<OfficeDesksHubProps> = ({
     }
 
     setIsCreatingOrder(true);
+    setCreateOrderError(null);
     try {
       const res = await fetch('/api/orders/create-order', {
         method: 'POST',
@@ -457,7 +459,7 @@ export const OfficeDesksHub: React.FC<OfficeDesksHubProps> = ({
         }),
       });
       const data = await res.json();
-      if (data.ok && data.order) {
+      if (res.ok && data.ok && data.order) {
         onUpdateAttendance(data.order);
         onSelectAttendance(data.order.id);
         setForceNoOrderView(false);
@@ -465,10 +467,15 @@ export const OfficeDesksHub: React.FC<OfficeDesksHubProps> = ({
         setNewOrderModalOpen(false);
         setNewClientName('');
         setNewFurnitureType('');
+      } else {
+        // Antes, uma falha aqui (ex.: validação do servidor, erro 500) não mostrava
+        // nada — o modal continuava igual e o pedido simplesmente não era criado,
+        // sem nenhum aviso de que algo deu errado.
+        setCreateOrderError(data.error || 'Erro ao cadastrar novo pedido — tente novamente.');
       }
     } catch (err) {
       console.error('Erro ao criar pedido:', err);
-      alert('Erro ao cadastrar novo pedido.');
+      setCreateOrderError('Erro de comunicação com o servidor ao cadastrar o pedido. Verifique sua conexão e tente de novo.');
     } finally {
       setIsCreatingOrder(false);
     }
@@ -516,7 +523,10 @@ export const OfficeDesksHub: React.FC<OfficeDesksHubProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setNewOrderModalOpen(true)}
+              onClick={() => {
+                setCreateOrderError(null);
+                setNewOrderModalOpen(true);
+              }}
               className="px-4 py-2.5 rounded-lg bg-[#9A7138] hover:bg-[#845E2B] text-white text-xs font-semibold flex items-center gap-2 shadow"
             >
               <Plus className="w-4 h-4" />
@@ -895,7 +905,10 @@ export const OfficeDesksHub: React.FC<OfficeDesksHubProps> = ({
           </p>
           <button
             type="button"
-            onClick={() => setNewOrderModalOpen(true)}
+            onClick={() => {
+              setCreateOrderError(null);
+              setNewOrderModalOpen(true);
+            }}
             className="px-4 py-2 rounded-lg bg-[#181512] hover:bg-[#2E2722] text-white text-xs font-semibold inline-flex items-center gap-1.5"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -1752,6 +1765,12 @@ export const OfficeDesksHub: React.FC<OfficeDesksHubProps> = ({
                 />
               </div>
 
+              {createOrderError && (
+                <p className="text-xs text-red-700 bg-red-50 border border-red-300 rounded-lg p-2.5">
+                  ⚠ {createOrderError}
+                </p>
+              )}
+
               <div className="pt-3 border-t border-[#EFECE6] flex justify-end gap-2">
                 <button
                   type="button"
@@ -1763,10 +1782,10 @@ export const OfficeDesksHub: React.FC<OfficeDesksHubProps> = ({
                 <button
                   type="submit"
                   disabled={isCreatingOrder}
-                  className="px-5 py-2 rounded-lg bg-[#9A7138] hover:bg-[#845E2B] text-white font-semibold text-xs flex items-center gap-2 shadow"
+                  className="px-5 py-2 rounded-lg bg-[#9A7138] hover:bg-[#845E2B] disabled:opacity-50 text-white font-semibold text-xs flex items-center gap-2 shadow"
                 >
                   <Plus className="w-4 h-4" />
-                  Criar Pedido no Escritório
+                  {isCreatingOrder ? 'Criando...' : 'Criar Pedido no Escritório'}
                 </button>
               </div>
             </form>
