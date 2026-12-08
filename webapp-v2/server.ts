@@ -3418,16 +3418,22 @@ async function checkPaidAdsIntegrationConnection(): Promise<{
 // como segmentação estruturada da Meta (interesses) — isso exigiria resolver
 // interesses pelo endpoint de busca da própria Meta; o texto do público fica
 // registrado para o responsável ajustar manualmente. A localização, porém, é
-// real: raio de 40km a partir de Belém/PA (cobre Belém e Ananindeua, onde a
-// oficina atua), em vez de "Brasil" genérico — ver BELEM_REGION_TARGETING.
+// real: raio de 40km a partir de Fortaleza/CE, em vez de "Brasil" genérico —
+// ver FORTALEZA_REGION_TARGETING.
 // ----------------------------------------------------------------------------
 
-// Centro geográfico de Belém/PA com raio de 40km — cobre Belém e Ananindeua,
-// a região real de atendimento da oficina. Usado como padrão único em todas as
-// campanhas automáticas até existir mais de uma região de atendimento configurada.
-const BELEM_REGION_TARGETING = {
+// Centro geográfico de Fortaleza/CE com raio de 40km — cobre a região
+// metropolitana (Fortaleza, Caucaia, Maracanaú, Eusébio), onde a oficina
+// realmente atua (ver America/Fortaleza usado em todo o resto do app e o
+// próprio texto de público das propostas, ex.: "em Fortaleza"). Achado real:
+// a correção anterior deste mesmo recurso tinha fixado por engano as
+// coordenadas de Belém/PA — a ~2.300km de distância da cidade real da
+// oficina — o que teria segmentado qualquer campanha pra cidade errada.
+// Usado como padrão único em todas as campanhas automáticas até existir mais
+// de uma região de atendimento configurada.
+const FORTALEZA_REGION_TARGETING = {
   custom_locations: [
-    { latitude: -1.4558, longitude: -48.4902, radius: 40, distance_unit: 'kilometer' },
+    { latitude: -3.7172, longitude: -38.5433, radius: 40, distance_unit: 'kilometer' },
   ],
 };
 
@@ -3581,7 +3587,7 @@ async function launchMetaPaidAdCampaign(params: {
     billing_event: 'IMPRESSIONS',
     optimization_goal: optimizationGoal,
     bid_strategy: 'LOWEST_COST_WITHOUT_CAP',
-    targeting: { geo_locations: BELEM_REGION_TARGETING },
+    targeting: { geo_locations: FORTALEZA_REGION_TARGETING },
     start_time: startTime,
     end_time: endTime,
     status: 'PAUSED',
@@ -3665,7 +3671,7 @@ async function launchMetaPaidAdCampaign(params: {
   return {
     ok: true,
     note: [
-      'Campanha criada com SUCESSO na Meta — em modo PAUSADO. Localização: raio de 40km a partir de Belém/PA (cobre Belém e Ananindeua). O texto de público-alvo descrito na proposta não vira interesses/segmentação automática — revise isso, a imagem e o texto no Gerenciador de Anúncios da Meta antes de ativar.',
+      'Campanha criada com SUCESSO na Meta — em modo PAUSADO. Localização: raio de 40km a partir de Fortaleza/CE (cobre a região metropolitana). O texto de público-alvo descrito na proposta não vira interesses/segmentação automática — revise isso, a imagem e o texto no Gerenciador de Anúncios da Meta antes de ativar.',
       objectiveNote,
       instagramSkipped
         ? 'O Instagram configurado (META_IG_BUSINESS_ACCOUNT_ID) não foi aceito pela Meta para esta conta de anúncios — o criativo foi criado só para Facebook. Confira em Configurações da Empresa > Contas do Instagram se essa conta está corretamente vinculada ao Business Manager.'
