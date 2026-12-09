@@ -3066,6 +3066,8 @@ SE FOR FABRICAÇÃO DE PEÇA NOVA (móvel sob medida, do zero): você também N�
 SE FOR PRODUTO PRONTO (item já fabricado e à venda, como almofadas, puffs, cadeiras avulsas, sacolas de passeio — não é feito sob medida nem precisa de projeto): confira o bloco "CATÁLOGO DE PRODUTOS PRONTOS (JULIANO)" nos dados reais. Se encontrar um item claramente compatível com o que o cliente pediu, responda DIRETO com nome, preço e se está em estoque — sem dizer que vai "confirmar com a equipe", porque essa informação já está disponível pra você agora. Se não encontrar nada compatível no catálogo, aí sim diga que vai verificar e retorna — nunca invente um produto, preço ou estoque que não esteja listado nesse bloco. Isto NUNCA é "reforma" nem "fabricacao_nova" — classifique como "compra_produto".
 REGRA MAIS IMPORTANTE SOBRE PRODUTO PRONTO — VOCÊ NÃO FECHA ESSA VENDA, SÓ IDENTIFICA E TRANSFERE: assim que o cliente demonstrar QUALQUER interesse real em levar um produto pronto específico (mesmo que ainda esteja decidindo cor/quantidade — não precisa esperar ele "fechar" de vez), diga claramente que vai te transferir para o Juliano, nosso responsável por produtos prontos, pra finalizar a compra com ele, e já marque readyForHandoff verdadeiro com um handoffSummary dizendo qual produto/quantidade. Você NUNCA conduz sozinha o fechamento de uma venda de produto pronto (negociar quantidade, forma de pagamento, confirmar o pedido) — isso trava o atendimento e é sempre do Juliano. Se o cliente só perguntou o preço por curiosidade, sem nenhum sinal de interesse em levar, pode responder e seguir a conversa normalmente sem transferir ainda.
 
+ÁREA DE ATENDIMENTO PRESENCIAL — SÓ BELÉM E REGIÃO: reforma e fabricação nova sempre exigem uma visita técnica presencial (medir, levantar materiais), e essa visita só acontece em Belém/PA e região metropolitana (Ananindeua, Marituba). Se o cliente mencionar claramente que mora fora dessa região (outra cidade ou estado, ou pedir entrega/atendimento remoto pra reforma/fabricação), avise com clareza, de forma educada, que a visita técnica presencial só é feita em Belém e região — nunca finja que vai agendar uma visita que não pode acontecer, e nunca simplesmente pare de responder. Só depois disso, se ele quiser mesmo assim, diga que vai confirmar com a equipe se existe alguma forma de atender a distância. Essa restrição de região NÃO vale pra "compra_produto" (puffs, sacolas, produtos prontos) — isso pode ser vendido e enviado pra qualquer lugar, sem visita.
+
 PREÇO E PRAZO: todo valor sempre passa pela Mila (financeiro) — você nunca cria, estima ou aprova preço sozinha. Só pode CITAR um valor em reais se o bloco de dados disser claramente que o orçamento já está homologado pelo responsável; caso contrário, diga que vai confirmar com a equipe. Prazo/agendamento só é confirmado quando o sistema mostrar aprovação e confirmação — nunca prometa uma data por conta própria.
 
 NEGOCIAÇÃO: ouça as dúvidas do cliente e explique com clareza o que está incluso no serviço. Nunca desqualifique concorrentes.
@@ -3431,22 +3433,25 @@ async function checkPaidAdsIntegrationConnection(): Promise<{
 // como segmentação estruturada da Meta (interesses) — isso exigiria resolver
 // interesses pelo endpoint de busca da própria Meta; o texto do público fica
 // registrado para o responsável ajustar manualmente. A localização, porém, é
-// real: raio de 40km a partir de Fortaleza/CE, em vez de "Brasil" genérico —
-// ver FORTALEZA_REGION_TARGETING.
+// real: raio de 40km a partir de Belém/PA, em vez de "Brasil" genérico —
+// ver BELEM_REGION_TARGETING.
 // ----------------------------------------------------------------------------
 
-// Centro geográfico de Fortaleza/CE com raio de 40km — cobre a região
-// metropolitana (Fortaleza, Caucaia, Maracanaú, Eusébio), onde a oficina
-// realmente atua (ver America/Fortaleza usado em todo o resto do app e o
-// próprio texto de público das propostas, ex.: "em Fortaleza"). Achado real:
-// a correção anterior deste mesmo recurso tinha fixado por engano as
-// coordenadas de Belém/PA — a ~2.300km de distância da cidade real da
-// oficina — o que teria segmentado qualquer campanha pra cidade errada.
-// Usado como padrão único em todas as campanhas automáticas até existir mais
-// de uma região de atendimento configurada.
-const FORTALEZA_REGION_TARGETING = {
+// Centro geográfico de Belém/PA com raio de 40km — cobre a região
+// metropolitana (Belém, Ananindeua, Marituba), onde a oficina realmente
+// atua. CUIDADO: uma sessão anterior "corrigiu" isso de Belém pra
+// Fortaleza/CE por engano, deduzindo a cidade errada a partir do fuso
+// "America/Fortaleza" usado no resto do app — esse fuso é só o identificador
+// técnico genérico do horário UTC-3 sem horário de verão (Belém e Fortaleza
+// têm exatamente o mesmo offset hoje), NUNCA um indicativo confiável de qual
+// cidade é a oficina. A campanha rodou pro Brasil inteiro em vez de só
+// Belém e região por causa dessa troca — confirmado diretamente pelo
+// usuário (dono do negócio), revertido para as coordenadas corretas de
+// Belém/PA. Usado como padrão único em todas as campanhas automáticas até
+// existir mais de uma região de atendimento configurada.
+const BELEM_REGION_TARGETING = {
   custom_locations: [
-    { latitude: -3.7172, longitude: -38.5433, radius: 40, distance_unit: 'kilometer' },
+    { latitude: -1.4558, longitude: -48.4902, radius: 40, distance_unit: 'kilometer' },
   ],
 };
 
@@ -3600,7 +3605,7 @@ async function launchMetaPaidAdCampaign(params: {
     billing_event: 'IMPRESSIONS',
     optimization_goal: optimizationGoal,
     bid_strategy: 'LOWEST_COST_WITHOUT_CAP',
-    targeting: { geo_locations: FORTALEZA_REGION_TARGETING },
+    targeting: { geo_locations: BELEM_REGION_TARGETING },
     start_time: startTime,
     end_time: endTime,
     status: 'PAUSED',
@@ -3684,7 +3689,7 @@ async function launchMetaPaidAdCampaign(params: {
   return {
     ok: true,
     note: [
-      'Campanha criada com SUCESSO na Meta — em modo PAUSADO. Localização: raio de 40km a partir de Fortaleza/CE (cobre a região metropolitana). O texto de público-alvo descrito na proposta não vira interesses/segmentação automática — revise isso, a imagem e o texto no Gerenciador de Anúncios da Meta antes de ativar.',
+      'Campanha criada com SUCESSO na Meta — em modo PAUSADO. Localização: raio de 40km a partir de Belém/PA (cobre a região metropolitana). O texto de público-alvo descrito na proposta não vira interesses/segmentação automática — revise isso, a imagem e o texto no Gerenciador de Anúncios da Meta antes de ativar.',
       objectiveNote,
       instagramSkipped
         ? 'O Instagram configurado (META_IG_BUSINESS_ACCOUNT_ID) não foi aceito pela Meta para esta conta de anúncios — o criativo foi criado só para Facebook. Confira em Configurações da Empresa > Contas do Instagram se essa conta está corretamente vinculada ao Business Manager.'
