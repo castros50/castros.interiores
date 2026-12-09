@@ -996,6 +996,35 @@ export async function generateClientReportPdf(
     ],
   });
 
+  // 8. Garantia e Atendimento — só depois do orçamento homologado (antes disso
+  // não existe serviço prestado pra garantir ainda, é só uma proposta).
+  if (attendance.budget.confirmedByResponsible) {
+    cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 7;
+    if (cursorY > 230) {
+      doc.addPage();
+      cursorY = 20;
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10.5);
+    doc.setTextColor(28, 25, 23);
+    doc.text('8. GARANTIA E ATENDIMENTO CASTROS INTERIORES', 15, cursorY);
+    cursorY += 3;
+
+    autoTable(doc, {
+      startY: cursorY,
+      margin: { left: 15, right: 15 },
+      theme: 'grid',
+      styles: { fontSize: 8.5, cellPadding: 2.8, textColor: [28, 25, 23] },
+      body: [
+        [
+          'Garantia do Serviço',
+          'Garantia de 90 dias contra defeitos de mão de obra na reforma (costura, fixação do estofamento e acabamento aplicado).',
+        ],
+        ['Atendimento e Dúvidas', 'WhatsApp oficial: (91) 98556-9841 — Atendimento direto com a equipe Castros Interiores.'],
+      ],
+    });
+  }
+
   addPageNumbersAndFooter(doc, isConfirmed, attendance.attendanceNumber);
   doc.save(`Relatorio_Cliente_${attendance.attendanceNumber}.pdf`);
 }
