@@ -11598,6 +11598,25 @@ REGRAS ESTRITAS E INEGOCIÁVEIS DA JÚLIA:
       const now = new Date().toISOString();
       const notes: string[] = [];
 
+      // Status real de veiculação — "pausado" é o estado deliberado em que toda
+      // campanha SEMPRE nasce (ver launchMetaPaidAdCampaign) e NUNCA muda sozinho:
+      // só uma pessoa ativando de verdade no Gerenciador de Anúncios da Meta faz
+      // isso sair de "PAUSED". Sem este bloco, quem reverifica só via localização/
+      // Instagram nunca entende por que o status continua "pausado" mesmo depois
+      // de tudo corrigido — é esperado, não é um problema a esperar resolver sozinho.
+      const effectiveStatusResult = await metaGraphGet(proposal.externalAdSetId, 'status,effective_status', token);
+      if (!effectiveStatusResult.ok) {
+        notes.push(`Não foi possível reconferir se está ativo: ${effectiveStatusResult.errorMessage}`);
+      } else {
+        const status = effectiveStatusResult.data.status as string | undefined;
+        const effectiveStatus = effectiveStatusResult.data.effective_status as string | undefined;
+        notes.push(
+          status === 'ACTIVE'
+            ? `Em veiculação de verdade na Meta (status: ${effectiveStatus || 'ACTIVE'}).`
+            : `Ainda PAUSADA na Meta (status: ${status || 'desconhecido'}) — isso é esperado e nunca muda sozinho; alguém precisa ativar manualmente no Gerenciador de Anúncios pra sair desse estado.`
+        );
+      }
+
       const targetingResult = await metaGraphGet(proposal.externalAdSetId, 'targeting', token);
       if (!targetingResult.ok) {
         notes.push(`Não foi possível reconferir a localização: ${targetingResult.errorMessage}`);
