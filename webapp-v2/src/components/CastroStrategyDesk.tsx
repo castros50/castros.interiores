@@ -588,6 +588,14 @@ export const CastroStrategyDesk: React.FC<CastroStrategyDeskProps> = ({
                             {p.approval.notes ? ` — "${p.approval.notes}"` : ''}
                           </p>
                         )}
+                        {p.integrationNote && (
+                          <p className="text-[10px] text-[#6B6257] mt-0.5 italic">{p.integrationNote}</p>
+                        )}
+                        {p.externalCampaignId && (
+                          <p className="text-[10px] text-[#6B6257] mt-0.5 font-mono">
+                            ID da campanha na Meta: {p.externalCampaignId}
+                          </p>
+                        )}
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <span
