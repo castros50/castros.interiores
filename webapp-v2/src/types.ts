@@ -1982,6 +1982,10 @@ export interface PaidAdBudgetProposal {
   // limitar tentativas (isso é controlado pelo maxAttempts da BackgroundTask).
   retryCount?: number;
   createdAt: string;
+  // Hora da última reverificação real do estado da campanha na Meta (ver POST
+  // /api/julia/paid-ads/:id/refresh-status) — integrationNote só reflete o momento
+  // da criação até essa rota rodar; nenhuma outra rotina reconsulta a Meta sozinha.
+  lastStatusCheckAt?: string;
 }
 
 export interface JuliaDailyReport {

@@ -122,6 +122,20 @@ export const CastroStrategyDesk: React.FC<CastroStrategyDeskProps> = ({
     }
   };
 
+  const [refreshingPaidAdId, setRefreshingPaidAdId] = useState<string | null>(null);
+
+  const handleRefreshPaidAdStatus = async (proposalId: string) => {
+    setRefreshingPaidAdId(proposalId);
+    try {
+      const res = await fetch(`/api/julia/paid-ads/${proposalId}/refresh-status`, { method: 'POST' });
+      if (res.ok) await loadPaidAdProposals();
+    } catch {
+      // silencioso: usuário pode tentar de novo
+    } finally {
+      setRefreshingPaidAdId(null);
+    }
+  };
+
   // Formulário para nova ação semanal
   const [newActionTitle, setNewActionTitle] = useState('');
   const [newActionResponsible, setNewActionResponsible] = useState('Lucas (Projetos)');
@@ -634,6 +648,16 @@ export const CastroStrategyDesk: React.FC<CastroStrategyDeskProps> = ({
                             className="px-2.5 py-1 rounded-lg bg-[#9A7138] hover:bg-[#845E2B] text-white text-[11px] font-semibold"
                           >
                             Tentar Novamente{p.retryCount ? ` (${p.retryCount}ª vez)` : ''}
+                          </button>
+                        )}
+                        {p.externalAdSetId && (
+                          <button
+                            type="button"
+                            onClick={() => handleRefreshPaidAdStatus(p.id)}
+                            disabled={refreshingPaidAdId === p.id}
+                            className="px-2.5 py-1 rounded-lg border border-[#D6CFC5] text-[#181512] hover:bg-[#F3EFE6] disabled:opacity-50 text-[11px] font-semibold"
+                          >
+                            {refreshingPaidAdId === p.id ? 'Reverificando...' : 'Reverificar status real na Meta'}
                           </button>
                         )}
                         <button

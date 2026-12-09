@@ -3497,6 +3497,29 @@ async function metaGraphCreate(path: string, body: Record<string, unknown>): Pro
   }
 }
 
+// Leitura real na Graph API (GET) — usado só para reconferir, depois do fato, o
+// estado atual de algo já criado (ver POST /api/julia/paid-ads/:id/refresh-status).
+// Nunca usado na criação em si (isso é sempre metaGraphCreate, POST).
+async function metaGraphGet(
+  path: string,
+  fields: string,
+  token: string
+): Promise<{ ok: true; data: Record<string, unknown> } | { ok: false; errorMessage: string }> {
+  try {
+    const url = `https://graph.facebook.com/v20.0/${path}?fields=${encodeURIComponent(fields)}&access_token=${encodeURIComponent(token)}`;
+    const resp = await fetch(url);
+    const data = (await resp.json()) as Record<string, unknown> & {
+      error?: { message?: string; error_user_msg?: string };
+    };
+    if (!resp.ok || data.error) {
+      return { ok: false, errorMessage: data.error?.error_user_msg || data.error?.message || `Falha na Graph API (HTTP ${resp.status}).` };
+    }
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, errorMessage: err instanceof Error ? err.message : 'Falha de rede ao consultar a Graph API.' };
+  }
+}
+
 function mapPaidAdObjectiveToMeta(objective: PaidAdObjective): {
   metaObjective: string;
   optimizationGoal: string;
@@ -11542,6 +11565,75 @@ REGRAS ESTRITAS E INEGOCIÁVEIS DA JÚLIA:
 
     saveStore(store);
     res.json({ ok: true, proposal });
+  });
+
+  // Reconsulta de verdade (GET na Graph API) o estado atual de uma campanha já criada —
+  // integrationNote é escrito só uma vez, na criação, e NUNCA se atualiza sozinho depois
+  // (mesmo que alguém corrija algo direto no Gerenciador de Anúncios da Meta, como
+  // vincular o Instagram). Sem esta rota, quem decide a liberação final (ex.: a Helena)
+  // ficava pra sempre olhando o aviso antigo, mesmo após o problema real já ter sido
+  // corrigido manualmente na Meta.
+  app.post('/api/julia/paid-ads/:id/refresh-status', async (req, res) => {
+    try {
+      const store = loadStore();
+      const proposal = store.juliaData?.paidAdProposals?.find((p) => p.id === req.params.id);
+      if (!proposal) {
+        res.status(404).json({ error: 'Proposta de anúncio pago não encontrada.' });
+        return;
+      }
+      if (!proposal.externalAdSetId) {
+        res.status(400).json({
+          error: 'Esta proposta ainda não tem um conjunto de anúncios criado na Meta — nada para reconferir.',
+        });
+        return;
+      }
+      const token = process.env.META_ADS_ACCESS_TOKEN;
+      const adAccountId = process.env.META_AD_ACCOUNT_ID;
+      const igBusinessId = process.env.META_IG_BUSINESS_ACCOUNT_ID;
+      if (!token || !adAccountId) {
+        res.status(400).json({ error: 'Integração de anúncios pagos não configurada no ambiente.' });
+        return;
+      }
+
+      const now = new Date().toISOString();
+      const notes: string[] = [];
+
+      const targetingResult = await metaGraphGet(proposal.externalAdSetId, 'targeting', token);
+      if (!targetingResult.ok) {
+        notes.push(`Não foi possível reconferir a localização: ${targetingResult.errorMessage}`);
+      } else {
+        const targeting = targetingResult.data.targeting as { geo_locations?: { custom_locations?: unknown[]; countries?: string[] } } | undefined;
+        const hasCustomLocation = Boolean(targeting?.geo_locations?.custom_locations?.length);
+        notes.push(
+          hasCustomLocation
+            ? 'Localização confirmada: restrita a raio específico (não é mais "Brasil" genérico).'
+            : `Localização AINDA genérica (${targeting?.geo_locations?.countries?.join(', ') || 'país inteiro'}) — a restrição de raio não está aplicada.`
+        );
+      }
+
+      if (igBusinessId) {
+        const igCheckResult = await metaGraphGet(adAccountId, 'instagram_accounts{id}', token);
+        if (!igCheckResult.ok) {
+          notes.push(`Não foi possível reconferir o vínculo do Instagram: ${igCheckResult.errorMessage}`);
+        } else {
+          const igAccounts = (igCheckResult.data.instagram_accounts as { data?: Array<{ id?: string }> } | undefined)?.data || [];
+          const linked = igAccounts.some((acc) => acc.id === igBusinessId);
+          notes.push(
+            linked
+              ? 'Instagram confirmado: a conta configurada já está vinculada a esta conta de anúncios.'
+              : 'Instagram AINDA não aparece vinculado a esta conta de anúncios — confira em Configurações da Empresa > Contas do Instagram.'
+          );
+        }
+      }
+
+      proposal.integrationNote = `Reverificado em ${new Date(now).toLocaleString('pt-BR')}: ${notes.join(' ')}`;
+      proposal.lastStatusCheckAt = now;
+      saveStore(store);
+      res.json({ ok: true, proposal });
+    } catch (error) {
+      console.error('Erro ao reverificar status da campanha na Meta:', error);
+      res.status(500).json({ error: 'Erro ao reverificar status da campanha na Meta.' });
+    }
   });
 
   // --------------------------------------------------------------------------
