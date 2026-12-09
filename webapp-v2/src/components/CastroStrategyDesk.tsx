@@ -107,6 +107,21 @@ export const CastroStrategyDesk: React.FC<CastroStrategyDeskProps> = ({
     }
   };
 
+  const handleDeletePaidAdProposal = async (proposalId: string, hadExternalCampaign: boolean) => {
+    const confirmed = window.confirm(
+      hadExternalCampaign
+        ? 'Essa proposta já chegou a criar uma campanha na Meta (pausada). Apagar aqui só remove o registro interno — a campanha continua existindo pausada lá, exclua/arquive ela também no Gerenciador de Anúncios se quiser. Confirma remover daqui?'
+        : 'Remover esta proposta do histórico? Não afeta nenhuma campanha real (ela nunca chegou a ser criada na Meta).'
+    );
+    if (!confirmed) return;
+    try {
+      const res = await fetch(`/api/julia/paid-ads/${proposalId}`, { method: 'DELETE' });
+      if (res.ok) await loadPaidAdProposals();
+    } catch {
+      // silencioso: lista só não atualiza, usuário pode tentar de novo
+    }
+  };
+
   // Formulário para nova ação semanal
   const [newActionTitle, setNewActionTitle] = useState('');
   const [newActionResponsible, setNewActionResponsible] = useState('Lucas (Projetos)');
@@ -613,6 +628,13 @@ export const CastroStrategyDesk: React.FC<CastroStrategyDeskProps> = ({
                             Tentar Novamente{p.retryCount ? ` (${p.retryCount}ª vez)` : ''}
                           </button>
                         )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeletePaidAdProposal(p.id, Boolean(p.externalCampaignId))}
+                          className="px-2.5 py-1 rounded-lg border border-[#D6CFC5] text-[#57534E] hover:bg-red-50 hover:border-red-300 hover:text-red-700 text-[11px] font-semibold"
+                        >
+                          Excluir
+                        </button>
                       </div>
                     </div>
 

@@ -11470,6 +11470,32 @@ REGRAS ESTRITAS E INEGOCIÁVEIS DA JÚLIA:
     res.json({ ok: true, proposal });
   });
 
+  // Remove uma proposta de anúncio pago do histórico — usado pra limpar propostas de
+  // teste/antigas que confundem (ex.: texto de público desatualizado apontando pra
+  // cidade errada). Isto NUNCA mexe na campanha de verdade na Meta: se a proposta já
+  // tinha uma campanha criada (status "pausado", com externalCampaignId), ela continua
+  // existindo lá, só pausada — só o registro interno some daqui. Por isso o aviso
+  // explícito na resposta quando isso se aplica.
+  app.delete('/api/julia/paid-ads/:id', (req, res) => {
+    const store = loadStore();
+    const proposals = store.juliaData?.paidAdProposals || [];
+    const idx = proposals.findIndex((p) => p.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Proposta de anúncio pago não encontrada.' });
+      return;
+    }
+    const [removed] = proposals.splice(idx, 1);
+    saveStore(store);
+    res.json({
+      ok: true,
+      removedId: removed.id,
+      hadExternalCampaign: Boolean(removed.externalCampaignId),
+      note: removed.externalCampaignId
+        ? `Removido daqui, mas a campanha (id: ${removed.externalCampaignId}) continua existindo pausada no Gerenciador de Anúncios da Meta — exclua/arquive ela lá também se não for mais usar.`
+        : undefined,
+    });
+  });
+
   // Reprocessa uma proposta que ficou travada em 'falhou' ou 'aguardando_integracao' —
   // sem isso, qualquer falha (configuração ausente na época, erro já corrigido no
   // código, permissão da Meta ainda pendente) deixava a proposta morta pra sempre,
