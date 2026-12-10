@@ -455,7 +455,10 @@ export const OfficeDesksHub: React.FC<OfficeDesksHubProps> = ({
           piecesCount: newPiecesCount,
           approxMeasurements: newMeasurements,
           desiredService: newDesiredService,
-          assignedDesk: selectedDeskId !== 'lucas_projetos' && newOrderType === 'Reforma' ? 'carla_atendimento' : 'lucas_projetos',
+          // Sempre pelo TIPO do pedido, nunca pela aba de mesa que estava aberta no
+          // momento — antes, criar uma Reforma com a aba do Lucas aberta mandava o
+          // pedido pra mesa dele por engano, em vez de cair na mesa da Carla.
+          assignedDesk: newOrderType === 'Reforma' ? 'carla_atendimento' : 'lucas_projetos',
         }),
       });
       const data = await res.json();
