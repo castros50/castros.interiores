@@ -3567,7 +3567,10 @@ async function launchMetaPaidAdCampaign(params: {
   proposal: PaidAdBudgetProposal;
   caption: string;
   headline: string;
-  imagePublicUrl: string;
+  // Uma foto cria um anúncio de imagem única (compatibilidade); duas ou mais
+  // criam automaticamente um anúncio em carrossel, um cartão por foto — nunca
+  // depende de upload manual na Meta.
+  imagePublicUrls: string[];
   whatsappPhoneDigits: string | null;
   referenceCode?: string;
 }): Promise<{
@@ -3597,7 +3600,17 @@ async function launchMetaPaidAdCampaign(params: {
     };
   }
 
-  const { proposal, caption, headline, imagePublicUrl, whatsappPhoneDigits, referenceCode } = params;
+  const { proposal, caption, headline, imagePublicUrls, whatsappPhoneDigits, referenceCode } = params;
+  if (imagePublicUrls.length === 0) {
+    return { ok: false, errorMessage: 'Nenhuma foto informada para montar o anúncio.' };
+  }
+  // A Graph API aceita no máximo 10 cartões num anúncio em carrossel.
+  const MAX_CAROUSEL_CARDS = 10;
+  const cappedImageUrls = imagePublicUrls.slice(0, MAX_CAROUSEL_CARDS);
+  const carouselTruncatedNote =
+    imagePublicUrls.length > MAX_CAROUSEL_CARDS
+      ? ` Atenção: havia ${imagePublicUrls.length} fotos selecionadas, mas a Meta permite no máximo ${MAX_CAROUSEL_CARDS} cartões por carrossel — só as ${MAX_CAROUSEL_CARDS} primeiras foram usadas.`
+      : '';
   const { metaObjective, optimizationGoal, note: objectiveNote } = mapPaidAdObjectiveToMeta(proposal.objective);
 
   const campaignResult = await metaGraphCreate(`${adAccountId}/campaigns`, {
@@ -3649,16 +3662,31 @@ async function launchMetaPaidAdCampaign(params: {
       )}`
     : `https://wa.me/`; // nunca deveria cair aqui — checado antes de chamar esta função
 
-  const linkData = {
-    link: ctaLink,
-    message: caption,
-    name: headline,
-    picture: imagePublicUrl,
-    // "LEARN_MORE" é o CTA genérico mais universalmente aceito pra link ads — evita o
-    // formato nativo "Clique para o WhatsApp" da Meta (call_to_action WHATSAPP_MESSAGE),
-    // que exige o número oficial vinculado à Meta Business (ver nota do objetivo acima).
-    call_to_action: { type: 'LEARN_MORE' },
-  };
+  // "LEARN_MORE" é o CTA genérico mais universalmente aceito pra link ads — evita o
+  // formato nativo "Clique para o WhatsApp" da Meta (call_to_action WHATSAPP_MESSAGE),
+  // que exige o número oficial vinculado à Meta Business (ver nota do objetivo acima).
+  const ctaAction = { type: 'LEARN_MORE' };
+  const linkData =
+    cappedImageUrls.length <= 1
+      ? {
+          link: ctaLink,
+          message: caption,
+          name: headline,
+          picture: cappedImageUrls[0],
+          call_to_action: ctaAction,
+        }
+      : {
+          link: ctaLink,
+          message: caption,
+          // Uma foto por cartão, um cartão por foto selecionada no projeto da Júlia —
+          // nunca pede upload manual na Meta.
+          child_attachments: cappedImageUrls.map((url) => ({
+            link: ctaLink,
+            name: headline,
+            picture: url,
+            call_to_action: ctaAction,
+          })),
+        };
   let creativeResult = await metaGraphCreate(`${adAccountId}/adcreatives`, {
     name: `Criativo — ${proposal.id}`,
     object_story_spec: {
@@ -3712,7 +3740,11 @@ async function launchMetaPaidAdCampaign(params: {
   return {
     ok: true,
     note: [
-      'Campanha criada com SUCESSO na Meta — em modo PAUSADO. Localização: raio de 40km a partir de Belém/PA (cobre a região metropolitana). O texto de público-alvo descrito na proposta não vira interesses/segmentação automática — revise isso, a imagem e o texto no Gerenciador de Anúncios da Meta antes de ativar.',
+      `Campanha criada com SUCESSO na Meta — em modo PAUSADO. Localização: raio de 40km a partir de Belém/PA (cobre a região metropolitana). ${
+        cappedImageUrls.length > 1
+          ? `Anúncio em carrossel com ${cappedImageUrls.length} fotos.`
+          : 'Anúncio com imagem única.'
+      } O texto de público-alvo descrito na proposta não vira interesses/segmentação automática — revise isso e o texto no Gerenciador de Anúncios da Meta antes de ativar.${carouselTruncatedNote}`,
       objectiveNote,
       instagramSkipped
         ? 'O Instagram configurado (META_IG_BUSINESS_ACCOUNT_ID) não foi aceito pela Meta para esta conta de anúncios — o criativo foi criado só para Facebook. Confira em Configurações da Empresa > Contas do Instagram se essa conta está corretamente vinculada ao Business Manager.'
@@ -4645,15 +4677,25 @@ async function executeBackgroundTask(
 
       const caption = project.copyText || project.adFeedText || scheduleItem?.captionPreview;
       const headline = project.headline || project.ctaButtonText || scheduleItem?.title || 'Castros Interiores';
-      const photoId = project.selectedPhotoIds?.[0] || scheduleItem?.photoId;
-      const photo = photoId ? store.juliaData?.photos.find((p) => p.id === photoId) : undefined;
+      // Usa TODAS as fotos já selecionadas no projeto da Júlia (já estão no app, sem
+      // precisar de upload manual na Meta) — mais de uma vira automaticamente um
+      // anúncio em carrossel, uma só vira imagem única (ver launchMetaPaidAdCampaign).
+      const photoIds =
+        project.selectedPhotoIds && project.selectedPhotoIds.length > 0
+          ? project.selectedPhotoIds
+          : scheduleItem?.photoId
+            ? [scheduleItem.photoId]
+            : [];
+      const photos = photoIds
+        .map((id) => store.juliaData?.photos.find((p) => p.id === id))
+        .filter((p): p is JuliaMarketingPhoto => Boolean(p));
       const baseUrl = getPublicBaseUrl();
       if (!baseUrl) {
         proposal.status = 'falhou';
         proposal.integrationNote = 'APP_URL não configurado no ambiente — não é possível montar a URL pública da imagem para a Graph API.';
         throw new Error(proposal.integrationNote);
       }
-      if (!photo) {
+      if (photos.length === 0) {
         proposal.status = 'falhou';
         proposal.integrationNote = 'Nenhuma foto real selecionada nesta campanha — não é possível criar o anúncio sem imagem.';
         throw new Error(proposal.integrationNote);
@@ -4675,7 +4717,7 @@ async function executeBackgroundTask(
         proposal,
         caption,
         headline,
-        imagePublicUrl: `${baseUrl}${photo.imageUrl}`,
+        imagePublicUrls: photos.map((p) => `${baseUrl}${p.imageUrl}`),
         whatsappPhoneDigits,
         referenceCode: scheduleItem?.referenceCode,
       });
