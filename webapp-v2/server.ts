@@ -14047,6 +14047,17 @@ Lembre-se: NUNCA mencione avaliação técnica de defeitos, problemas estruturai
       if (!store.agentChats) store.agentChats = {};
       const deskId = req.query.deskId as DepartmentId | undefined;
       if (deskId) {
+        // A mesa "julia_marketing" é um caso à parte: sua conversa de verdade vive em
+        // store.juliaData.chatHistory (compartilhada com o painel "Anúncios
+        // Inteligentes" da Júlia) — nunca em store.agentChats, pra não existirem duas
+        // conversas separadas com a mesma pessoa (ver juliaMsgToAgentChatMessage).
+        if (deskId === 'julia_marketing') {
+          res.json({
+            ok: true,
+            messages: (store.juliaData?.chatHistory || []).map(juliaMsgToAgentChatMessage),
+          });
+          return;
+        }
         res.json({ ok: true, messages: store.agentChats[deskId] || [] });
         return;
       }
@@ -14070,8 +14081,18 @@ Lembre-se: NUNCA mencione avaliação técnica de defeitos, problemas estruturai
       }
       const store = loadStore();
       if (!store.agentChats) store.agentChats = {};
-      const previousCount = (store.agentChats[deskId] || []).length;
-      store.agentChats[deskId] = [];
+      // "julia_marketing" guarda sua conversa de verdade em store.juliaData.chatHistory
+      // (ver GET acima) — limpa ela também aqui, senão "Limpar Conversa" na Mesa do
+      // Escritório deixaria o painel "Anúncios Inteligentes" com o histórico intacto.
+      const previousCount =
+        deskId === 'julia_marketing'
+          ? (store.juliaData?.chatHistory || []).length
+          : (store.agentChats[deskId] || []).length;
+      if (deskId === 'julia_marketing') {
+        if (store.juliaData) store.juliaData.chatHistory = [];
+      } else {
+        store.agentChats[deskId] = [];
+      }
       saveStore(store);
 
       // Apagar só o array local/no documento único não basta: desde a troca
@@ -14940,13 +14961,34 @@ DIRETRIZES DE RESPOSTA:
         return;
       }
 
-      const { agentMessageObj, actionProposal, agentRelay } = await runDeskAgentTurn(store, {
-        deskId,
-        userText,
-        modality,
-        orderId,
-        projectId,
-      });
+      // "julia_marketing" é um caso à parte: usa a MESMA lógica de turno e o MESMO
+      // histórico (store.juliaData.chatHistory) do painel "Anúncios Inteligentes" —
+      // nunca o runDeskAgentTurn genérico — pra conversar com ela na Mesa do
+      // Escritório ser a mesma conversa de lá, não uma paralela (ver
+      // juliaMsgToAgentChatMessage e o bug relatado de "o assunto não cai na outra").
+      let agentMessageObj: AgentChatMessage;
+      let actionProposal: AgentActionProposal | undefined;
+      let agentRelay: { targetDeskId: DepartmentId; message: string } | undefined;
+      if (deskId === 'julia_marketing') {
+        const juliaResult = await runJuliaAgentTurn(store, {
+          text: userText,
+          modality,
+          projectId,
+        });
+        agentMessageObj = juliaMsgToAgentChatMessage(juliaResult.juliaMsg);
+        agentRelay = juliaResult.agentRelay;
+      } else {
+        const deskResult = await runDeskAgentTurn(store, {
+          deskId,
+          userText,
+          modality,
+          orderId,
+          projectId,
+        });
+        agentMessageObj = deskResult.agentMessageObj;
+        actionProposal = deskResult.actionProposal;
+        agentRelay = deskResult.agentRelay;
+      }
 
       let relayDelivery: { toDeskId: DepartmentId; toAgentName: string; replyText: string } | undefined;
       if (agentRelay) {
@@ -14982,18 +15024,34 @@ DIRETRIZES DE RESPOSTA:
         // instante da chamada). Grava aqui também, pelo mesmo padrão
         // sender: 'agent_relay' já usado do outro lado, para o retorno ficar
         // visível e durável na conversa de quem perguntou.
-        if (!store.agentChats) store.agentChats = {};
-        if (!store.agentChats[deskId]) store.agentChats[deskId] = [];
-        store.agentChats[deskId].push({
-          id: `cmsg-relay-reply-${Date.now()}`,
-          deskId,
-          sender: 'agent_relay',
-          agentName: relayDelivery.toAgentName,
-          fromAgentDeskId: relayDelivery.toDeskId,
-          text: relayDelivery.replyText,
-          modality: 'texto',
-          timestamp: new Date().toISOString(),
-        });
+        if (deskId === 'julia_marketing') {
+          // Mesma regra do caso acima: a conversa de verdade da Júlia é
+          // store.juliaData.chatHistory, nunca store.agentChats.
+          if (store.juliaData) {
+            store.juliaData.chatHistory.push({
+              id: `jmsg-relay-reply-${Date.now()}`,
+              sender: 'agent_relay',
+              modality: 'texto',
+              text: relayDelivery.replyText,
+              timestamp: new Date().toISOString(),
+              fromAgentDeskId: relayDelivery.toDeskId,
+              fromAgentName: relayDelivery.toAgentName,
+            });
+          }
+        } else {
+          if (!store.agentChats) store.agentChats = {};
+          if (!store.agentChats[deskId]) store.agentChats[deskId] = [];
+          store.agentChats[deskId].push({
+            id: `cmsg-relay-reply-${Date.now()}`,
+            deskId,
+            sender: 'agent_relay',
+            agentName: relayDelivery.toAgentName,
+            fromAgentDeskId: relayDelivery.toDeskId,
+            text: relayDelivery.replyText,
+            modality: 'texto',
+            timestamp: new Date().toISOString(),
+          });
+        }
       }
 
       saveStore(store);
@@ -15201,6 +15259,26 @@ INSTRUÇÕES ESPECIAIS:
       });
 
       return { juliaMsg, agentRelay };
+  }
+
+  // Adapta uma mensagem do histórico ÚNICO da Júlia (store.juliaData.chatHistory,
+  // usado pelo painel dela em "Anúncios Inteligentes") para o formato que o chat
+  // genérico de mesa (AgentVoiceTextChat, usado também na Mesa do Escritório)
+  // espera — isso é o que une as duas telas na MESMA conversa, em vez de duas
+  // conversas separadas que não se enxergam (bug relatado: "o assunto de uma não
+  // cai na outra"). Nunca duplica dado: a fonte de verdade continua sendo só
+  // store.juliaData.chatHistory.
+  function juliaMsgToAgentChatMessage(msg: JuliaVoiceTextMessage): AgentChatMessage {
+    return {
+      id: msg.id,
+      deskId: 'julia_marketing',
+      sender: msg.sender === 'operador' ? 'user' : msg.sender === 'julia' ? 'agent' : 'agent_relay',
+      agentName: msg.sender === 'operador' ? 'Você' : msg.sender === 'julia' ? 'Júlia' : msg.fromAgentName || 'Outro agente',
+      text: msg.text,
+      modality: msg.modality,
+      timestamp: msg.timestamp,
+      fromAgentDeskId: msg.fromAgentDeskId,
+    };
   }
 
   // Voice & Text Chat with Persistent History for Júlia (Compatible & Enhanced)
