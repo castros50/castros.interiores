@@ -12413,18 +12413,65 @@ REGRAS ESTRITAS E INEGOCIÁVEIS DA JÚLIA:
     }
   });
 
-  app.delete('/api/julia/photos/:photoId', (req, res) => {
+  app.delete('/api/julia/photos/:photoId', async (req, res) => {
     const store = loadStore();
     if (!store.juliaData) {
       store.juliaData = getDefaultJuliaData();
     }
     const { photoId } = req.params;
+    const photoToDelete = store.juliaData.photos.find((p) => p.id === photoId);
     store.juliaData.photos = store.juliaData.photos.filter((p) => p.id !== photoId);
     store.juliaData.projects = store.juliaData.projects.map((proj) => ({
       ...proj,
       selectedPhotoIds: proj.selectedPhotoIds.filter((id) => id !== photoId),
+      posterConfig:
+        proj.posterConfig.photoId === photoId
+          ? { ...proj.posterConfig, photoId: undefined }
+          : proj.posterConfig,
+      carouselSlides: proj.carouselSlides.map((slide) =>
+        slide.photoId === photoId ? { ...slide, photoId: undefined } : slide
+      ),
+      catalogEntries: proj.catalogEntries.map((entry) => ({
+        ...entry,
+        photoId: entry.photoId === photoId ? undefined : entry.photoId,
+        photoIds: entry.photoIds ? entry.photoIds.filter((id) => id !== photoId) : entry.photoIds,
+      })),
     }));
     saveStore(store);
+
+    // Sem isto, a foto "excluída" ressuscitava sozinha: reconcileJuliaPhotosFromDisk
+    // roda em TODO loadStore() e varre o disco local em busca de arquivos
+    // julia_*.{jpg,png,webp} que não estejam mais em juliaData.photos, recriando o
+    // registro — e mesmo apagando só o arquivo local, qualquer requisição a
+    // /api/photos/:fileName (ex.: um <img> ainda apontando pra essa URL em algum
+    // lugar) chama ensurePhotoFileAvailable, que baixa de novo do Firebase Storage
+    // se o arquivo não existir localmente. Só apagando dos dois lugares a foto
+    // some de verdade e não volta.
+    if (photoToDelete) {
+      const fileName = photoToDelete.imageUrl.startsWith('/api/photos/')
+        ? photoToDelete.imageUrl.replace('/api/photos/', '').split('?')[0]
+        : null;
+      if (fileName) {
+        try {
+          const filePath = path.join(PHOTOS_DIR, fileName);
+          if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+        } catch (err) {
+          console.error(
+            `[Julia Fotos] Falha ao apagar arquivo local ${fileName}:`,
+            err instanceof Error ? err.message : err
+          );
+        }
+        try {
+          await storageBucket.file(`photos/${fileName}`).delete({ ignoreNotFound: true });
+        } catch (err) {
+          console.error(
+            `[Julia Fotos] Falha ao apagar ${fileName} do Firebase Storage (pode ressuscitar numa instância nova):`,
+            err instanceof Error ? err.message : err
+          );
+        }
+      }
+    }
+
     broadcastRealtimeEvent({
       type: 'julia:updated',
       timestamp: new Date().toISOString(),
