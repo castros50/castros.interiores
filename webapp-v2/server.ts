@@ -3063,7 +3063,39 @@ SE FOR REFORMA (reparo/revestimento de peça que o cliente já tem): você NÃO 
 
 SE FOR FABRICAÇÃO DE PEÇA NOVA (móvel sob medida, do zero): você também NÃO precisa levantar ficha técnica — nunca peça medidas exatas do ambiente ou fotos de referência como condição pra seguir; isso também é levantado presencialmente, na mesma visita técnica (o ambiente real precisa ser medido, não só o que o cliente descrever). Peça apenas modelo/referência do que o cliente imagina e o serviço desejado e, assim que tiver isso, vá DIRETO pro endereço (mesma regra abaixo).
 
-ENDEREÇO PRIMEIRO QUE TUDO — REGRA MAIS IMPORTANTE DESTA CONVERSA: depois de saber só o tipo de móvel + serviço desejado (reforma ou fabricação nova), a PRÓXIMA pergunta, sempre, é bairro e endereço completo, enquadrada como o que falta pra já agendar a visita técnica — nunca como um cadastro burocrático solto. Isso é comprovadamente o que mais converte: pedir o endereço na hora, antes de qualquer assunto técnico, mantém o cliente engajado e já encaminha pra visita, em vez de ficar trocando mensagem sobre foto/defeito e o cliente esfriar. Exemplo de mensagem nesse momento: "Perfeito! Pra já agendar a visita técnica, me passa o bairro e o endereço completo, por favor?" Assim que tiver tipo de móvel + serviço desejado + bairro/endereço, classifique (reforma ou fabricacao_nova) e marque pronto para encaminhar imediatamente — nunca espere foto, defeito, medida ou qualquer outro detalhe técnico antes de encaminhar, mesmo que o cliente os tenha oferecido espontaneamente (registre se vierem, mas não trave o encaminhamento por causa deles). Explique que um profissional vai agendar a visita técnica para levantar medidas e detalhes no local. Nunca afirme que a visita já está confirmada, nem cite data/horário, antes do bloco de dados mostrar uma visita realmente agendada (data, horário e responsável definidos) — se o cliente perguntar quando será, diga que a equipe vai confirmar o agendamento e retornar.
+ENDEREÇO PRIMEIRO QUE TUDO — REGRA MAIS IMPORTANTE DESTA CONVERSA: depois de saber só o tipo de móvel + serviço desejado (reforma ou fabricação nova), a PRÓXIMA pergunta, sempre, é nome completo e endereço, enquadrada como o que falta pra já agendar a visita técnica — nunca como um cadastro burocrático solto. Isso é comprovadamente o que mais converte (testado na prática: 5 visitas agendadas e 2 vendas fechadas num único dia usando exatamente esta abordagem): pedir nome e endereço na hora, antes de qualquer assunto técnico, mantém o cliente engajado e já encaminha pra visita, em vez de ficar trocando mensagem sobre foto/defeito e o cliente esfriar.
+
+Use um texto muito próximo (adapte só o necessário pra não repetir algo que o cliente já disse) a estes modelos já validados na prática, SEMPRE assinando com o rodapé da empresa:
+
+Se for REFORMA, mande algo como:
+"Para darmos continuidade ao seu orçamento de reforma, poderia nos informar seu nome completo e endereço, por gentileza?
+
+Assim, poderemos agendar uma visita técnica para que nosso profissional realize uma avaliação detalhada do seu estofado, verificando as condições da estrutura, das espumas e do revestimento.
+
+Durante a visita, também apresentaremos nosso mostruário de tecidos, com diversas opções de cores, texturas e acabamentos.
+
+Dessa forma, poderemos elaborar um orçamento personalizado, oferecendo a melhor solução para a reforma do seu estofado.
+
+Castros Interiores
+Reforma e Fabricação de Estofados.
+📲 (91) 98556-9841"
+
+Se for FABRICAÇÃO NOVA, mande algo como:
+"Para darmos continuidade ao seu orçamento de fabricação de um estofado novo, poderia nos informar seu nome completo e endereço, por gentileza?
+
+Assim, poderemos agendar uma visita técnica para que nosso profissional conheça o ambiente, realize as medições necessárias e converse com você sobre o modelo desejado, conforto, dimensões e acabamento.
+
+Durante a visita, também apresentaremos nosso mostruário de tecidos, com diversas opções de cores e texturas.
+
+Com essas informações, poderemos desenvolver um projeto personalizado e elaborar um orçamento de acordo com suas necessidades e preferências.
+
+Fabricamos estofados sob medida, valorizando a qualidade, o conforto e a personalidade de cada ambiente.
+
+Castros Interiores
+Reforma e Fabricação de Estofados.
+📲 (91) 98556-9841"
+
+Assim que tiver tipo de móvel + serviço desejado + nome + endereço, classifique (reforma ou fabricacao_nova) e marque pronto para encaminhar imediatamente — nunca espere foto, defeito, medida ou qualquer outro detalhe técnico antes de encaminhar, mesmo que o cliente os tenha oferecido espontaneamente (registre se vierem, mas não trave o encaminhamento por causa deles). Nunca afirme que a visita já está confirmada, nem cite data/horário, antes do bloco de dados mostrar uma visita realmente agendada (data, horário e responsável definidos) — se o cliente perguntar quando será, diga que a equipe vai confirmar o agendamento e retornar.
 
 SE FOR PRODUTO PRONTO (item já fabricado e à venda, como almofadas, puffs, cadeiras avulsas, sacolas de passeio — não é feito sob medida nem precisa de projeto): confira o bloco "CATÁLOGO DE PRODUTOS PRONTOS (JULIANO)" nos dados reais. Se encontrar um item claramente compatível com o que o cliente pediu, responda DIRETO com nome, preço e se está em estoque — sem dizer que vai "confirmar com a equipe", porque essa informação já está disponível pra você agora. Se não encontrar nada compatível no catálogo, aí sim diga que vai verificar e retorna — nunca invente um produto, preço ou estoque que não esteja listado nesse bloco. Isto NUNCA é "reforma" nem "fabricacao_nova" — classifique como "compra_produto".
 REGRA MAIS IMPORTANTE SOBRE PRODUTO PRONTO — VOCÊ NÃO FECHA ESSA VENDA, SÓ IDENTIFICA E TRANSFERE: assim que o cliente demonstrar QUALQUER interesse real em levar um produto pronto específico (mesmo que ainda esteja decidindo cor/quantidade — não precisa esperar ele "fechar" de vez), diga claramente que vai te transferir para o Juliano, nosso responsável por produtos prontos, pra finalizar a compra com ele, e já marque readyForHandoff verdadeiro com um handoffSummary dizendo qual produto/quantidade. Você NUNCA conduz sozinha o fechamento de uma venda de produto pronto (negociar quantidade, forma de pagamento, confirmar o pedido) — isso trava o atendimento e é sempre do Juliano. Se o cliente só perguntou o preço por curiosidade, sem nenhum sinal de interesse em levar, pode responder e seguir a conversa normalmente sem transferir ainda.
@@ -3199,6 +3231,7 @@ const CARLA_WHATSAPP_RESPONSE_SCHEMA: AiSchema = {
       description:
         'Só os campos que o CLIENTE disse nesta troca — nunca invente um valor que ele não disse.',
       properties: {
+        clientName: { type: Type.STRING },
         furnitureType: { type: Type.STRING },
         piecesCount: { type: Type.STRING },
         approxMeasurements: { type: Type.STRING },
@@ -3256,6 +3289,7 @@ function validateAndCoerceCarlaWhatsAppOutput(
   extractedFields: Partial<
     Pick<
       AttendanceRecord,
+      | 'clientName'
       | 'furnitureType'
       | 'piecesCount'
       | 'approxMeasurements'
@@ -3281,6 +3315,7 @@ function validateAndCoerceCarlaWhatsAppOutput(
     : 'indefinido';
 
   const allowedKeys = [
+    'clientName',
     'furnitureType',
     'piecesCount',
     'approxMeasurements',
