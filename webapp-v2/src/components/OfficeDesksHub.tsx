@@ -1200,7 +1200,10 @@ export const OfficeDesksHub: React.FC<OfficeDesksHubProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        onJumpToStep(1);
+                        // Etapa 03 é o "Relatório de Defeitos por Área (11 Áreas
+                        // Padronizadas)" de verdade — Etapa 1 é só Cadastro, nunca
+                        // teve a vistoria em si (link antigo levava pro lugar errado).
+                        onJumpToStep(3);
                         onNavigateTab('painel');
                       }}
                       className="px-3.5 py-2 rounded-lg bg-[#9A7138] hover:bg-[#845E2B] text-xs font-semibold text-white flex items-center gap-1.5"

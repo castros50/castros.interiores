@@ -119,9 +119,12 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
     // tela, só lendo um texto de instrução — precisava ADEMAIS clicar em "Ir para
     // Fotos e Medidas" pra realmente abrir o formulário de preenchimento. Na
     // prática (relatado em visita real), isso levava a crer que não tinha
-    // formulário nenhum. Agora já entra direto na Etapa 02, que é onde a ficha
-    // de verdade (fotos, medidas, reaproveitamento) é preenchida.
-    if (ok) onGoToStep?.(2);
+    // formulário nenhum. Agora já entra direto na ficha de verdade:
+    // reforma → Etapa 03 (Relatório de Defeitos por Área, as 11 áreas — é isso
+    // que o profissional preenche na vistoria, não a Etapa 02 que é só upload
+    // de foto); fabricação nova → Etapa 02 (Referências & Fotos), ponto de
+    // partida do fluxo do Lucas.
+    if (ok) onGoToStep?.(attendance.requestType === 'fabricacao_nova' ? 2 : 3);
   };
 
   const handleRegisterClarification = () => {
