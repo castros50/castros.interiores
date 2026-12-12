@@ -64,7 +64,7 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
   // tomadas, não rascunho — precisam gravar de verdade assim que confirmadas,
   // senão um F5 perde tudo e o aviso automático de WhatsApp (que depende dessa
   // mesma rota) nunca dispara.
-  const persist = async (updated: AttendanceRecord) => {
+  const persist = async (updated: AttendanceRecord): Promise<boolean> => {
     setIsSaving(true);
     setSaveError(null);
     try {
@@ -78,8 +78,10 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
         throw new Error(data.error || 'Falha ao salvar no servidor.');
       }
       onUpdateOrder(data.attendance);
+      return true;
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'Erro de comunicação ao salvar.');
+      return false;
     } finally {
       setIsSaving(false);
     }
@@ -111,8 +113,15 @@ export const VisitSchedulingPanel: React.FC<VisitSchedulingPanelProps> = ({
     });
   };
 
-  const handleStartVisit = () => {
-    persist({ ...attendance, visitScheduling: pushHistory('visita_em_andamento', 'Visita iniciada.') });
+  const handleStartVisit = async () => {
+    const ok = await persist({ ...attendance, visitScheduling: pushHistory('visita_em_andamento', 'Visita iniciada.') });
+    // Antes, depois de "Iniciar Visita" o responsável ficava parado nesta mesma
+    // tela, só lendo um texto de instrução — precisava ADEMAIS clicar em "Ir para
+    // Fotos e Medidas" pra realmente abrir o formulário de preenchimento. Na
+    // prática (relatado em visita real), isso levava a crer que não tinha
+    // formulário nenhum. Agora já entra direto na Etapa 02, que é onde a ficha
+    // de verdade (fotos, medidas, reaproveitamento) é preenchida.
+    if (ok) onGoToStep?.(2);
   };
 
   const handleRegisterClarification = () => {
