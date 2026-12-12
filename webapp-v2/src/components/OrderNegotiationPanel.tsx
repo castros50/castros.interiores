@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
-import { AlertCircle, Check, X, Plus, Trash2, CreditCard, FileText, Receipt, Printer } from 'lucide-react';
-import { AttendanceRecord, OrderInstallment, PaymentMethod, OrderPaymentStatus, WorkshopSettings } from '../types';
-import { formatCurrencyBRL } from '../utils/calculations';
+import { AlertCircle, Check, X, Plus, Trash2, CreditCard, FileText, Receipt, Printer, User, Scissors } from 'lucide-react';
+import { AttendanceRecord, OrderInstallment, PaymentMethod, OrderPaymentStatus, WorkshopSettings, MaterialCatalogItem } from '../types';
+import { formatCurrencyBRL, formatMissingText, resolveFabricChoice } from '../utils/calculations';
 import { generatePaymentReceiptPdf, generateOrderBudgetSheetPdf, generateAttendanceDeliverySlipPdf } from '../utils/pdfGenerator';
 
 interface OrderNegotiationPanelProps {
   order: AttendanceRecord;
   settings: WorkshopSettings;
+  materialsCatalog: MaterialCatalogItem[];
   defaultOperatorName?: string;
   onUpdateOrder: (updated: AttendanceRecord) => void;
 }
@@ -33,6 +34,7 @@ const STATUS_STYLES: Record<OrderPaymentStatus, string> = {
 export const OrderNegotiationPanel: React.FC<OrderNegotiationPanelProps> = ({
   order,
   settings,
+  materialsCatalog,
   defaultOperatorName,
   onUpdateOrder,
 }) => {
@@ -229,16 +231,79 @@ export const OrderNegotiationPanel: React.FC<OrderNegotiationPanelProps> = ({
     .filter((t) => t.status === 'realizado')
     .reduce((sum, t) => sum + (t.amountPaidCents ?? t.amountCents ?? 0), 0);
   const balanceDueCents = Math.max(0, (negotiation?.finalPriceCents ?? 0) - confirmedPaidCents);
+  const clientAddressLine = [order.fullAddress, order.neighborhood, order.city].filter(Boolean).join(', ');
+  const fabricChoice = resolveFabricChoice(itemizedBudget, materialsCatalog, negotiation?.clientDecision);
+  const fabricStatusLabel =
+    fabricChoice.status === 'aprovado_pelo_cliente'
+      ? 'Aprovado pelo cliente'
+      : fabricChoice.status === 'aguardando_aprovacao'
+      ? 'Sugerido — aguardando aprovação do cliente'
+      : 'Nenhum tecido definido ainda';
+  const fabricStatusStyle =
+    fabricChoice.status === 'aprovado_pelo_cliente'
+      ? 'bg-emerald-100 text-emerald-800'
+      : fabricChoice.status === 'aguardando_aprovacao'
+      ? 'bg-amber-100 text-amber-800'
+      : 'bg-stone-100 text-stone-700';
 
   return (
     <div className="space-y-4">
+      {/* Bloco Cliente — pra conferir antes de emitir o documento: endereço nunca
+          aparecia em lugar nenhum desta tela, só o nome/telefone. */}
+      <div className="p-3.5 rounded-lg bg-white border border-[#E5DEC9] text-xs space-y-1">
+        <h4 className="font-bold text-[11px] uppercase tracking-wider text-[#181512] flex items-center gap-1.5">
+          <User className="w-3.5 h-3.5 text-[#9A7138]" /> Cliente
+        </h4>
+        <p className="text-[#57534E]"><strong className="text-[#181512]">Nome:</strong> {formatMissingText(order.clientName)}</p>
+        <p className="text-[#57534E]"><strong className="text-[#181512]">Telefone/WhatsApp:</strong> {formatMissingText(order.clientPhone)}</p>
+        <p className={clientAddressLine ? 'text-[#57534E]' : 'text-amber-700 font-semibold'}>
+          <strong className="text-[#181512]">Endereço:</strong>{' '}
+          {clientAddressLine || 'Não informado ainda — confira na ficha de visita técnica antes de emitir o documento.'}
+        </p>
+      </div>
+
+      {/* Bloco Produto e Serviço */}
+      <div className="p-3.5 rounded-lg bg-white border border-[#E5DEC9] text-xs space-y-1">
+        <h4 className="font-bold text-[11px] uppercase tracking-wider text-[#181512]">Produto e Serviço</h4>
+        <p className="text-[#57534E]">
+          <strong className="text-[#181512]">Móvel/Produto:</strong> {formatMissingText(order.furnitureType)} ({formatMissingText(order.piecesCount)})
+        </p>
+        <p className="text-[#57534E]"><strong className="text-[#181512]">Serviço Desejado:</strong> {formatMissingText(order.desiredService)}</p>
+        {order.orderType !== 'Fabricação' && order.reportedDefects && (
+          <p className="text-[#57534E]"><strong className="text-[#181512]">Defeitos/Condição Relatada:</strong> {order.reportedDefects}</p>
+        )}
+      </div>
+
+      {/* Bloco Tecido e Acabamento — derivado do orçamento itemizado (ver
+          resolveFabricChoice em utils/calculations.ts), nunca um campo inventado. */}
+      <div className="p-3.5 rounded-lg bg-white border border-[#E5DEC9] text-xs space-y-2">
+        <h4 className="font-bold text-[11px] uppercase tracking-wider text-[#181512] flex items-center gap-1.5">
+          <Scissors className="w-3.5 h-3.5 text-[#9A7138]" /> Tecido e Acabamento
+        </h4>
+        {fabricChoice.items.length === 0 ? (
+          <p className="text-[#6B6257] italic">Nenhum tecido vinculado ainda no orçamento itemizado.</p>
+        ) : (
+          <div className="space-y-1.5">
+            {fabricChoice.items.map((item, idx) => (
+              <div key={idx} className="flex items-center gap-2">
+                {item.photoUrl && (
+                  <img src={item.photoUrl} alt={item.name} className="w-8 h-8 rounded object-cover border border-[#D6CFC5]" />
+                )}
+                <span className="text-[#57534E]">{item.name}{item.code ? ` — Código ${item.code}` : ''}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${fabricStatusStyle}`}>{fabricStatusLabel}</span>
+      </div>
+
       {/* Resumo do orçamento homologado */}
       <div className="p-3.5 rounded-lg bg-[#F3EFE6] border border-[#D6CFC5] text-xs space-y-1">
         <div className="flex items-start justify-between gap-2">
-          <p className="font-semibold text-[#181512]">Orçamento homologado por {itemizedBudget.responsibleName || 'Mila'}</p>
+          <p className="font-semibold text-[#181512]">Orçamento homologado por {itemizedBudget.responsibleName || 'Mila'} (valor inicial — veja o "Valor Final" abaixo, na negociação)</p>
           <button
             type="button"
-            onClick={() => generateOrderBudgetSheetPdf(order, settings)}
+            onClick={() => generateOrderBudgetSheetPdf(order, settings, materialsCatalog)}
             className="shrink-0 px-2.5 py-1.5 rounded bg-[#9A7138] hover:bg-[#845E2B] text-white text-[11px] font-semibold flex items-center gap-1.5"
           >
             <FileText className="w-3.5 h-3.5" /> Baixar Ficha de Pedido e Orçamento
@@ -259,7 +324,7 @@ export const OrderNegotiationPanel: React.FC<OrderNegotiationPanelProps> = ({
         <h4 className="font-bold text-xs uppercase tracking-wider text-[#181512]">Termos da Negociação</h4>
         <div className="grid grid-cols-2 gap-2.5 text-xs">
           <div>
-            <label className="block text-[#57534E] font-medium mb-1">Valor Final (R$)</label>
+            <label className="block text-[#57534E] font-medium mb-1">Valor Final (R$) — este é o que vale para o cliente, pode ser diferente do homologado acima</label>
             <input type="number" value={finalPriceCents} onChange={(e) => setFinalPriceCents(parseFloat(e.target.value) || 0)} className="w-full p-2 rounded border border-[#D6CFC5]" />
           </div>
           <div>

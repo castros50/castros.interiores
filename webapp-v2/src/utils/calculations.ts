@@ -1,4 +1,4 @@
-import { AttendanceRecord, BudgetData, BudgetLineCategory, BudgetLineItem, MaterialCatalogItem } from '../types';
+import { AttendanceRecord, BudgetData, BudgetLineCategory, BudgetLineItem, ItemizedBudget, MaterialCatalogItem } from '../types';
 
 // Formata uma quantidade calculada (metros, m², unidades) pra exibição,
 // evitando o ruído de ponto flutuante do JavaScript (ex.: 4.2 * 3 vira
@@ -398,4 +398,53 @@ export function computeMaterialsDirectCostCents(order: AttendanceRecord): number
     const qty = it.purchaseQuantity ?? it.consumptionQuantity ?? 0;
     return sum + (it.unitCostCents != null ? Math.round(it.unitCostCents * qty) : 0);
   }, 0);
+}
+
+export interface FabricChoiceItem {
+  name: string;
+  code?: string;
+  photoUrl?: string;
+  unit: string;
+  quantity: number | null;
+}
+
+export interface FabricChoiceInfo {
+  // 'nenhum_definido': nenhum item de tecido/revestimento no orçamento ainda —
+  // nunca inventa um. 'aguardando_aprovacao': já tem tecido escolhido no
+  // orçamento, mas o cliente ainda não decidiu (negotiation.clientDecision
+  // vazio). 'aprovado_pelo_cliente': cliente já aceitou a negociação com este
+  // orçamento, então o tecido está confirmado de verdade, não só sugerido.
+  status: 'nenhum_definido' | 'aguardando_aprovacao' | 'aprovado_pelo_cliente';
+  items: FabricChoiceItem[];
+}
+
+// Não existe um campo "tecido escolhido" dedicado no atendimento — ele é
+// derivado dos itens do orçamento itemizado cujo material vinculado no
+// catálogo é da categoria 'tecidos_revestimentos' (ver MaterialCatalogItem).
+// Usado tanto pelo painel de negociação quanto pelo PDF de pedido/orçamento,
+// pra nunca divergir entre o que a Mila vê na tela e o que vai pro cliente.
+export function resolveFabricChoice(
+  itemizedBudget: ItemizedBudget | undefined,
+  materialsCatalog: MaterialCatalogItem[],
+  clientDecision: 'aceito' | 'recusado' | undefined
+): FabricChoiceInfo {
+  const catalogById = new Map(materialsCatalog.map((m) => [m.id, m]));
+  const items: FabricChoiceItem[] = (itemizedBudget?.byProduct || [])
+    .flatMap((p) => p.items)
+    .filter((item) => item.catalogItemId && catalogById.get(item.catalogItemId)?.rawCategory === 'tecidos_revestimentos')
+    .map((item) => {
+      const catalogEntry = catalogById.get(item.catalogItemId!)!;
+      return {
+        name: catalogEntry.name,
+        code: catalogEntry.code,
+        photoUrl: catalogEntry.photoUrl,
+        unit: item.unit,
+        quantity: item.quantity,
+      };
+    });
+
+  const status: FabricChoiceInfo['status'] =
+    items.length === 0 ? 'nenhum_definido' : clientDecision === 'aceito' ? 'aprovado_pelo_cliente' : 'aguardando_aprovacao';
+
+  return { status, items };
 }

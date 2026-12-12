@@ -10,7 +10,7 @@ import {
   Phone,
   ClipboardList,
 } from 'lucide-react';
-import { AttendanceRecord, WorkshopSettings, DepartmentId } from '../types';
+import { AttendanceRecord, WorkshopSettings, DepartmentId, MaterialCatalogItem } from '../types';
 import { formatCurrencyBRL } from '../utils/calculations';
 import { OrderNegotiationPanel } from './OrderNegotiationPanel';
 import { AttendanceClosurePanel } from './AttendanceClosurePanel';
@@ -18,6 +18,7 @@ import { AttendanceClosurePanel } from './AttendanceClosurePanel';
 interface CarlaOrderPanelProps {
   order: AttendanceRecord;
   settings: WorkshopSettings;
+  materialsCatalog: MaterialCatalogItem[];
   onUpdateOrder: (updated: AttendanceRecord) => void;
   onRequestHandoff: (orderId: string, toDesk: DepartmentId, reason: string) => void;
 }
@@ -26,7 +27,7 @@ function cleanPhone(raw: string): string {
   return raw.replace(/[^\d]/g, '');
 }
 
-export const CarlaOrderPanel: React.FC<CarlaOrderPanelProps> = ({ order, settings, onUpdateOrder, onRequestHandoff }) => {
+export const CarlaOrderPanel: React.FC<CarlaOrderPanelProps> = ({ order, settings, materialsCatalog, onUpdateOrder, onRequestHandoff }) => {
   const [isSaving, setIsSaving] = useState(false);
   const [complaintDesc, setComplaintDesc] = useState('');
   const [complaintUrgency, setComplaintUrgency] = useState<'normal' | 'urgente'>('normal');
@@ -374,7 +375,7 @@ export const CarlaOrderPanel: React.FC<CarlaOrderPanelProps> = ({ order, setting
       {order.itemizedBudget && (
         <div className="space-y-2">
           <h4 className="font-bold text-xs uppercase tracking-wider text-[#181512]">Negociação e Pagamento</h4>
-          <OrderNegotiationPanel order={order} settings={settings} defaultOperatorName={settings.responsibleDefaultName} onUpdateOrder={onUpdateOrder} />
+          <OrderNegotiationPanel order={order} settings={settings} materialsCatalog={materialsCatalog} defaultOperatorName={settings.responsibleDefaultName} onUpdateOrder={onUpdateOrder} />
         </div>
       )}
 

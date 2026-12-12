@@ -33,6 +33,7 @@ import {
   formatMissingText,
   findBestCatalogMatch,
   formatQuantity,
+  resolveFabricChoice,
 } from './calculations';
 
 // Dados legais da empresa (CCMEI), usados no cabeçalho dos documentos oficiais
@@ -3807,23 +3808,31 @@ export function generatePaymentReceiptPdf(
 
 // Ficha de pedido e orçamento pronta pra entregar/enviar ao cliente, com os dados
 // legais da empresa, os itens do orçamento homologado e os termos de negociação.
-export function generateOrderBudgetSheetPdf(
+export async function generateOrderBudgetSheetPdf(
   order: AttendanceRecord,
-  settings: WorkshopSettings
-): void {
+  settings: WorkshopSettings,
+  materialsCatalog: MaterialCatalogItem[]
+): Promise<void> {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const negotiation = order.negotiation;
+  const itemizedBudget = order.itemizedBudget;
+
+  // Título muda conforme a etapa real do pedido — nunca "Ficha de Pedido e
+  // Orçamento" genérico depois que o cliente já aceitou de verdade.
+  const docTitle =
+    negotiation?.clientDecision === 'aceito'
+      ? 'PEDIDO CONFIRMADO'
+      : order.orderType === 'Fabricação'
+      ? 'ORÇAMENTO DE FABRICAÇÃO'
+      : 'ORÇAMENTO DE REFORMA';
 
   doc.setFillColor(24, 21, 18);
   doc.rect(15, 14, 180, 24, 'F');
   drawCastrosLogoMark(doc, 23.5, 26, 6.5);
   doc.setTextColor(249, 246, 240);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(14);
-  doc.text(
-    `${(settings.workshopName || 'CASTROS INTERIORES').toUpperCase()} — FICHA DE PEDIDO E ORÇAMENTO`,
-    34,
-    24
-  );
+  doc.setFontSize(13);
+  doc.text(`${(settings.workshopName || 'CASTROS INTERIORES').toUpperCase()} — ${docTitle}`, 34, 24);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
   doc.setTextColor(212, 185, 140);
@@ -3835,25 +3844,180 @@ export function generateOrderBudgetSheetPdf(
 
   let cursorY = 46;
 
+  // Dados fiscais da PRÓPRIA EMPRESA — nunca confundir com o endereço do
+  // cliente, que tem sua própria seção logo abaixo (bloco "1").
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.setTextColor(87, 83, 78);
   doc.text(
-    [
-      `${COMPANY_LEGAL_INFO.legalName} — CNPJ ${COMPANY_LEGAL_INFO.cnpj}`,
-      COMPANY_LEGAL_INFO.addressLine,
-    ],
+    [`${COMPANY_LEGAL_INFO.legalName} — CNPJ ${COMPANY_LEGAL_INFO.cnpj}`, COMPANY_LEGAL_INFO.addressLine],
     15,
     cursorY
   );
   cursorY += 14;
 
-  // 1. Dados do cliente e do pedido
+  // 1. Dados do cliente e endereço — endereço do cliente nunca existiu aqui
+  // antes (só o da empresa, acima); vem do que já foi registrado na visita
+  // técnica (VisitSchedulingPanel), nunca inventado quando ausente.
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
   doc.setTextColor(28, 25, 23);
-  doc.text('1. DADOS DO CLIENTE E DO PEDIDO', 15, cursorY);
+  doc.text('1. DADOS DO CLIENTE', 15, cursorY);
   cursorY += 3;
+
+  const clientAddressLine = [order.fullAddress, order.neighborhood, order.city].filter(Boolean).join(', ');
+
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: 15, right: 15 },
+    theme: 'grid',
+    styles: { fontSize: 8.5, cellPadding: 2.5, textColor: [28, 25, 23], lineColor: [220, 214, 205] },
+    body: [
+      ['Número do Atendimento', order.attendanceNumber, 'Data', new Date(order.createdAt).toLocaleDateString('pt-BR')],
+      ['Cliente', formatMissingText(order.clientName), 'Telefone/WhatsApp', formatMissingText(order.clientPhone)],
+      [
+        { content: 'Endereço', styles: {} },
+        { content: formatMissingText(clientAddressLine), colSpan: 3 },
+      ],
+    ],
+  });
+  cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 7;
+
+  // 2. Produto e serviço contratado — antes só mostrava furnitureType cru
+  // ("SOFA FIXO"); agora inclui o serviço desejado e os defeitos relatados
+  // (reforma) quando já registrados, além da primeira foto do atendimento.
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(28, 25, 23);
+  doc.text('2. PRODUTO E SERVIÇO CONTRATADO', 15, cursorY);
+  cursorY += 3;
+
+  const productPhoto = order.photos.find((p) => p.uploadStatus === 'saved');
+  const photoColWidth = productPhoto ? 42 : 0;
+  const textStartX = 15 + (productPhoto ? photoColWidth + 5 : 0);
+  const tableWidth = 180 - (productPhoto ? photoColWidth + 5 : 0);
+
+  if (productPhoto) {
+    const imgSource = productPhoto.imageUrl || productPhoto.thumbnailDataUrl || '';
+    const loaded = imgSource ? await loadProportionalImage(imgSource) : null;
+    doc.setDrawColor(215, 208, 198);
+    doc.setFillColor(252, 250, 247);
+    doc.rect(15, cursorY, photoColWidth, 38, 'FD');
+    if (loaded) {
+      const ratio = Math.min((photoColWidth - 4) / loaded.width, 34 / loaded.height);
+      const drawW = loaded.width * ratio;
+      const drawH = loaded.height * ratio;
+      doc.addImage(loaded.dataUrl, 'JPEG', 15 + (photoColWidth - drawW) / 2, cursorY + (38 - drawH) / 2, drawW, drawH);
+    }
+  }
+
+  const serviceBodyRows: Array<[string, string]> = [
+    ['Móvel/Produto', `${formatMissingText(order.furnitureType)} (${formatMissingText(order.piecesCount)})`],
+    ['Serviço Desejado', formatMissingText(order.desiredService)],
+  ];
+  if (order.orderType !== 'Fabricação' && order.reportedDefects) {
+    serviceBodyRows.push(['Defeitos/Condição Relatada', order.reportedDefects]);
+  }
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: textStartX, right: 15 },
+    tableWidth,
+    theme: 'grid',
+    styles: { fontSize: 8.5, cellPadding: 2.5, textColor: [28, 25, 23], lineColor: [220, 214, 205] },
+    body: serviceBodyRows,
+  });
+  const serviceTableEndY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
+  cursorY = Math.max(serviceTableEndY, productPhoto ? cursorY + 38 : cursorY) + 7;
+
+  // 3. Tecido e acabamento escolhidos — derivado do orçamento itemizado (ver
+  // resolveFabricChoice); nunca inventa tecido/cor quando nada foi vinculado
+  // ainda, e deixa claro se é só sugestão ou já foi aceito pelo cliente.
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(28, 25, 23);
+  doc.text('3. TECIDO E ACABAMENTO', 15, cursorY);
+  cursorY += 3;
+
+  const fabricChoice = resolveFabricChoice(itemizedBudget, materialsCatalog, negotiation?.clientDecision);
+  const fabricStatusLabel =
+    fabricChoice.status === 'aprovado_pelo_cliente'
+      ? 'Aprovado pelo cliente'
+      : fabricChoice.status === 'aguardando_aprovacao'
+      ? 'Sugerido — aguardando aprovação do cliente'
+      : 'Nenhum tecido definido ainda';
+
+  if (fabricChoice.items.length === 0) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(8.5);
+    doc.setTextColor(120, 113, 105);
+    doc.text(fabricStatusLabel, 15, cursorY + 4);
+    cursorY += 12;
+  } else {
+    const firstFabricPhoto = fabricChoice.items.find((i) => i.photoUrl)?.photoUrl;
+    const fabricPhotoW = firstFabricPhoto ? 30 : 0;
+    const fabricTextStartX = 15 + (firstFabricPhoto ? fabricPhotoW + 5 : 0);
+    const fabricTableWidth = 180 - (firstFabricPhoto ? fabricPhotoW + 5 : 0);
+    const fabricBlockStartY = cursorY;
+
+    if (firstFabricPhoto) {
+      const loaded = await loadProportionalImage(firstFabricPhoto);
+      doc.setDrawColor(215, 208, 198);
+      doc.setFillColor(252, 250, 247);
+      doc.rect(15, cursorY, fabricPhotoW, 26, 'FD');
+      if (loaded) {
+        const ratio = Math.min((fabricPhotoW - 4) / loaded.width, 22 / loaded.height);
+        const drawW = loaded.width * ratio;
+        const drawH = loaded.height * ratio;
+        doc.addImage(loaded.dataUrl, 'JPEG', 15 + (fabricPhotoW - drawW) / 2, cursorY + (26 - drawH) / 2, drawW, drawH);
+      }
+    }
+
+    autoTable(doc, {
+      startY: fabricBlockStartY,
+      margin: { left: fabricTextStartX, right: 15 },
+      tableWidth: fabricTableWidth,
+      theme: 'grid',
+      styles: { fontSize: 8.5, cellPadding: 2, textColor: [28, 25, 23], lineColor: [220, 214, 205] },
+      headStyles: { fillColor: [45, 40, 35], textColor: [255, 255, 255] },
+      head: [['Tecido/Revestimento', 'Código']],
+      body: fabricChoice.items.map((i) => [i.name, i.code || '—']),
+    });
+    cursorY = Math.max(
+      (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY,
+      firstFabricPhoto ? fabricBlockStartY + 26 : fabricBlockStartY
+    );
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(
+      fabricChoice.status === 'aprovado_pelo_cliente' ? 31 : 154,
+      fabricChoice.status === 'aprovado_pelo_cliente' ? 107 : 113,
+      fabricChoice.status === 'aprovado_pelo_cliente' ? 71 : 56
+    );
+    doc.text(`Status: ${fabricStatusLabel}`, 15, cursorY + 5);
+    cursorY += 13;
+  }
+
+  if (cursorY > 230) {
+    doc.addPage();
+    cursorY = 20;
+  }
+
+  // 4. Valores — o orçamento homologado (ponto de partida, calculado a partir
+  // dos materiais/mão de obra) e o valor final negociado são campos
+  // DIFERENTES por desenho (ver negotiation.finalPriceCents, que nasce
+  // pré-preenchido com o homologado mas é editável na negociação real) —
+  // nunca a mesma coisa impressa duas vezes por engano. Mostrar os dois lado
+  // a lado SEM essa explicação foi o que pareceu um erro de R$390 vs R$800.
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(28, 25, 23);
+  doc.text('4. VALORES E CONDIÇÕES COMERCIAIS', 15, cursorY);
+  cursorY += 3;
+
+  const homologatedCents = itemizedBudget?.totalSellingPriceCents ?? null;
+  const finalCents = negotiation?.finalPriceCents ?? null;
+  const diffCents = homologatedCents != null && finalCents != null ? finalCents - homologatedCents : null;
 
   autoTable(doc, {
     startY: cursorY,
@@ -3862,81 +4026,50 @@ export function generateOrderBudgetSheetPdf(
     styles: { fontSize: 8.5, cellPadding: 2.5, textColor: [28, 25, 23], lineColor: [220, 214, 205] },
     body: [
       [
-        'Número do Atendimento',
-        order.attendanceNumber,
-        'Data',
-        new Date(order.createdAt).toLocaleDateString('pt-BR'),
+        'Orçamento Inicial Homologado',
+        homologatedCents != null ? formatCurrencyBRL(homologatedCents) : 'Pendente',
       ],
-      ['Cliente', formatMissingText(order.clientName), 'Telefone', formatMissingText(order.clientPhone)],
       [
-        'Móvel/Produto',
-        formatMissingText(order.furnitureType),
-        'Quantidade',
-        formatMissingText(order.piecesCount),
+        'Valor Final Negociado (válido para o cliente)',
+        finalCents != null ? formatCurrencyBRL(finalCents) : 'Ainda não negociado',
       ],
     ],
   });
-  cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 7;
-
-  // 2. Itens do orçamento
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10.5);
-  doc.setTextColor(28, 25, 23);
-  doc.text('2. ITENS DO ORÇAMENTO', 15, cursorY);
-  cursorY += 3;
-
-  const itemizedBudget = order.itemizedBudget;
-  const productLabel = (productId: string) =>
-    productId === 'primary'
-      ? order.furnitureType
-      : order.additionalProducts?.find((p) => p.id === productId)?.description || productId;
-
-  autoTable(doc, {
-    startY: cursorY,
-    margin: { left: 15, right: 15 },
-    theme: 'grid',
-    styles: { fontSize: 8.5, cellPadding: 2.5, textColor: [28, 25, 23] },
-    headStyles: { fillColor: [45, 40, 35], textColor: [255, 255, 255] },
-    head: [['Item / Produto', 'Valor']],
-    body:
-      itemizedBudget && itemizedBudget.byProduct.length > 0
-        ? itemizedBudget.byProduct.map((b) => [
-            productLabel(b.productId),
-            b.sellingPriceCents != null ? formatCurrencyBRL(b.sellingPriceCents) : 'Pendente',
-          ])
-        : [[formatMissingText(order.furnitureType), 'Orçamento ainda não homologado']],
-  });
   cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 2;
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
-  doc.setTextColor(28, 25, 23);
-  doc.text(
-    `Total do Orçamento: ${
-      itemizedBudget?.totalSellingPriceCents != null
-        ? formatCurrencyBRL(itemizedBudget.totalSellingPriceCents)
-        : 'Pendente'
-    }`,
-    15,
-    cursorY + 5
-  );
-  cursorY += 15;
-
-  // 3. Termos da negociação e pagamento
-  const negotiation = order.negotiation;
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10.5);
-  doc.setTextColor(28, 25, 23);
-  doc.text('3. TERMOS DA NEGOCIAÇÃO E PAGAMENTO', 15, cursorY);
-  cursorY += 3;
+  if (diffCents != null && diffCents !== 0) {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(8);
+    doc.setTextColor(120, 113, 105);
+    doc.text(
+      `O valor final foi ${diffCents > 0 ? 'acrescido em' : 'reduzido em'} ${formatCurrencyBRL(
+        Math.abs(diffCents)
+      )} em relação ao orçamento inicial, conforme negociação registrada abaixo.`,
+      15,
+      cursorY + 4,
+      { maxWidth: 180 }
+    );
+    cursorY += 9;
+  }
+  cursorY += 5;
 
   const balanceModeLabels: Record<string, string> = {
     parcelado: 'Parcelado',
     integral: 'Pagamento Integral',
     na_entrega: 'Saldo na Entrega',
   };
+  const downPaymentStatusLabels: Record<string, string> = {
+    combinada: 'combinada — ainda não recebida',
+    informada_aguardando_confirmacao: 'informada pelo cliente — aguardando conferência',
+    confirmada: 'recebida e confirmada',
+  };
 
   if (negotiation) {
+    const confirmedPaidCents = (negotiation.transactions || [])
+      .filter((t) => t.status === 'realizado')
+      .reduce((sum, t) => sum + (t.amountPaidCents ?? t.amountCents ?? 0), 0);
+    const balanceDueCents = Math.max(0, negotiation.finalPriceCents - confirmedPaidCents);
+
     autoTable(doc, {
       startY: cursorY,
       margin: { left: 15, right: 15 },
@@ -3944,46 +4077,41 @@ export function generateOrderBudgetSheetPdf(
       styles: { fontSize: 8.5, cellPadding: 2.5, textColor: [28, 25, 23], lineColor: [220, 214, 205] },
       body: [
         [
-          'Valor Final',
-          formatCurrencyBRL(negotiation.finalPriceCents),
           'Desconto',
           formatCurrencyBRL(negotiation.discountCents),
+          'Modalidade do Saldo',
+          balanceModeLabels[negotiation.balanceMode] || negotiation.balanceMode,
         ],
         [
           'Entrada',
           negotiation.downPayment
             ? `${formatCurrencyBRL(negotiation.downPayment.amountCents)} (${
                 PAYMENT_METHOD_LABELS_PDF[negotiation.downPayment.method] || negotiation.downPayment.method
-              })`
+              }) — ${downPaymentStatusLabels[negotiation.downPayment.status] || negotiation.downPayment.status}`
             : 'Não há entrada',
-          'Modalidade do Saldo',
-          balanceModeLabels[negotiation.balanceMode] || negotiation.balanceMode,
+          'Valor Já Recebido',
+          formatCurrencyBRL(confirmedPaidCents),
         ],
+        ['Saldo a Pagar', formatCurrencyBRL(balanceDueCents), 'Data de Entrega Prevista', negotiation.deliveryDate ? new Date(negotiation.deliveryDate).toLocaleDateString('pt-BR') : 'A definir'],
         [
-          'Data de Entrega Prevista',
-          negotiation.deliveryDate
-            ? new Date(negotiation.deliveryDate).toLocaleDateString('pt-BR')
-            : 'A definir',
           'Validado por',
           formatMissingText(negotiation.deliveryDateValidatedBy),
-        ],
-        [
           'Decisão do Cliente',
           negotiation.clientDecision
             ? negotiation.clientDecision === 'aceito'
-              ? 'Aceitou'
-              : 'Recusou'
+              ? `Aceitou em ${negotiation.clientDecisionAt ? new Date(negotiation.clientDecisionAt).toLocaleString('pt-BR') : '—'}`
+              : `Recusou em ${negotiation.clientDecisionAt ? new Date(negotiation.clientDecisionAt).toLocaleString('pt-BR') : '—'}`
             : 'Pendente',
-          'Em',
-          negotiation.clientDecisionAt
-            ? new Date(negotiation.clientDecisionAt).toLocaleString('pt-BR')
-            : '—',
         ],
       ],
     });
     cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 5;
 
     if (negotiation.installments.length > 0) {
+      if (cursorY > 250) {
+        doc.addPage();
+        cursorY = 20;
+      }
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(9);
       doc.text('Parcelas do Saldo', 15, cursorY);
@@ -4033,7 +4161,9 @@ export function generateOrderBudgetSheetPdf(
   doc.setTextColor(100, 95, 90);
   doc.text('Assinatura — Cliente', 60, cursorY + 4, { align: 'center' });
   doc.line(120, cursorY, 180, cursorY);
-  doc.text(COMPANY_LEGAL_INFO.legalName, 150, cursorY + 4, { align: 'center' });
+  doc.text(formatMissingText(negotiation?.deliveryDateValidatedBy || itemizedBudget?.responsibleName), 150, cursorY + 4, {
+    align: 'center',
+  });
 
   addLegalFooter(doc, settings, `Atendimento ${order.attendanceNumber}`);
   doc.save(`Ficha_Pedido_Orcamento_${order.attendanceNumber}.pdf`);

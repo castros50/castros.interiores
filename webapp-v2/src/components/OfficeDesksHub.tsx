@@ -1122,6 +1122,7 @@ export const OfficeDesksHub: React.FC<OfficeDesksHubProps> = ({
               <CarlaOrderPanel
                 order={activeOrder}
                 settings={settings}
+                materialsCatalog={materialsCatalog}
                 onUpdateOrder={onUpdateAttendance}
                 onRequestHandoff={(orderId, toDesk) => {
                   const target = attendances.find((a) => a.id === orderId);

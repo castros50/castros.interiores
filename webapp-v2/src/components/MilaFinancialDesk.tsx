@@ -1043,7 +1043,7 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
             {order.itemizedBudget?.confirmedByResponsible && (
               <div className="space-y-2">
                 <h4 className="font-bold text-xs uppercase tracking-wider text-[#181512]">Negociação e Pagamento</h4>
-                <OrderNegotiationPanel order={order} settings={settings} defaultOperatorName={settings.responsibleDefaultName} onUpdateOrder={onUpdateOrder} />
+                <OrderNegotiationPanel order={order} settings={settings} materialsCatalog={materialsCatalog} defaultOperatorName={settings.responsibleDefaultName} onUpdateOrder={onUpdateOrder} />
               </div>
             )}
           </div>
