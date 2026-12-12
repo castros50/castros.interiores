@@ -90,6 +90,77 @@ export const OrderNegotiationPanel: React.FC<OrderNegotiationPanelProps> = ({
     }
   };
 
+  // Confirmação de tecido — nunca inferida de um item do orçamento (isso
+  // continua só sugestão, ver resolveFabricChoice); só existe quando alguém
+  // registra aqui de verdade, com foto real da amostra quando possível.
+  const [isEditingFabric, setIsEditingFabric] = useState(false);
+  const [fabricName, setFabricName] = useState(order.fabricSelection?.name || '');
+  const [fabricColor, setFabricColor] = useState(order.fabricSelection?.color || '');
+  const [fabricPhotoDataUrl, setFabricPhotoDataUrl] = useState<string | null>(null);
+  const [fabricConfirmedBy, setFabricConfirmedBy] = useState(defaultOperatorName || '');
+  const [isSavingFabric, setIsSavingFabric] = useState(false);
+  const [isRemovingFabric, setIsRemovingFabric] = useState(false);
+  const [fabricError, setFabricError] = useState<string | null>(null);
+
+  const handleFabricPhotoChange = (file: File | undefined) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => setFabricPhotoDataUrl(reader.result as string);
+    reader.readAsDataURL(file);
+  };
+
+  const handleSaveFabricSelection = async () => {
+    if (!fabricName.trim()) {
+      setFabricError('Informe o nome do tecido escolhido.');
+      return;
+    }
+    if (!fabricConfirmedBy.trim()) {
+      setFabricError('Informe quem está confirmando a escolha.');
+      return;
+    }
+    setIsSavingFabric(true);
+    setFabricError(null);
+    try {
+      const res = await fetch(`/api/orders/${order.id}/fabric-selection`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: fabricName.trim(),
+          color: fabricColor.trim() || undefined,
+          photoDataUrl: fabricPhotoDataUrl || undefined,
+          confirmedBy: fabricConfirmedBy.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.order) {
+        setFabricError(data.error || 'Erro ao registrar tecido escolhido.');
+        return;
+      }
+      onUpdateOrder(data.order);
+      setIsEditingFabric(false);
+      setFabricPhotoDataUrl(null);
+    } catch (err) {
+      setFabricError(err instanceof Error ? err.message : 'Erro de comunicação ao registrar tecido.');
+    } finally {
+      setIsSavingFabric(false);
+    }
+  };
+
+  const handleRemoveFabricSelection = async () => {
+    setIsRemovingFabric(true);
+    try {
+      const res = await fetch(`/api/orders/${order.id}/fabric-selection`, { method: 'DELETE' });
+      const data = await res.json();
+      if (res.ok && data.order) {
+        onUpdateOrder(data.order);
+        setFabricName('');
+        setFabricColor('');
+      }
+    } finally {
+      setIsRemovingFabric(false);
+    }
+  };
+
   if (!itemizedBudget) {
     return (
       <div className="p-4 rounded-xl border border-[#E5DEC9] bg-[#FAF8F5] text-xs text-[#6B6257]">
@@ -237,58 +308,146 @@ export const OrderNegotiationPanel: React.FC<OrderNegotiationPanelProps> = ({
   // confirmação dedicado a isso, então nunca se afirma "aprovado" aqui, só
   // "sugerido" (está no orçamento) ou "nenhum definido".
   const fabricChoice = resolveFabricChoice(itemizedBudget, materialsCatalog);
-  const fabricStatusLabel = fabricChoice.status === 'sugerido' ? 'Sugerido — ainda sem confirmação registrada do cliente' : 'Nenhum tecido definido ainda';
-  const fabricStatusStyle = fabricChoice.status === 'sugerido' ? 'bg-amber-100 text-amber-800' : 'bg-stone-100 text-stone-700';
+
+  const headerStatusLabel = negotiation?.clientDecision
+    ? negotiation.clientDecision === 'aceito'
+      ? 'Pedido Confirmado'
+      : 'Recusado pelo Cliente'
+    : negotiation
+    ? 'Em Negociação'
+    : 'Aguardando Orçamento';
+  const headerStatusStyle = negotiation?.clientDecision
+    ? negotiation.clientDecision === 'aceito'
+      ? 'bg-emerald-100 text-emerald-800'
+      : 'bg-red-100 text-red-800'
+    : negotiation
+    ? 'bg-amber-100 text-amber-800'
+    : 'bg-stone-100 text-stone-700';
 
   return (
     <div className="space-y-4">
-      {/* Bloco Cliente — pra conferir antes de emitir o documento: endereço nunca
-          aparecia em lugar nenhum desta tela, só o nome/telefone. */}
-      <div className="p-3.5 rounded-lg bg-white border border-[#E5DEC9] text-xs space-y-1">
-        <h4 className="font-bold text-[11px] uppercase tracking-wider text-[#181512] flex items-center gap-1.5">
-          <User className="w-3.5 h-3.5 text-[#9A7138]" /> Cliente
-        </h4>
-        <p className="text-[#57534E]"><strong className="text-[#181512]">Nome:</strong> {formatMissingText(order.clientName)}</p>
-        <p className="text-[#57534E]"><strong className="text-[#181512]">Telefone/WhatsApp:</strong> {formatMissingText(order.clientPhone)}</p>
-        <p className={clientAddressLine ? 'text-[#57534E]' : 'text-amber-700 font-semibold'}>
-          <strong className="text-[#181512]">Endereço:</strong>{' '}
-          {clientAddressLine || 'Não informado ainda — confira na ficha de visita técnica antes de emitir o documento.'}
-        </p>
+      {/* Cabeçalho — número, data e situação sempre visíveis no topo, sem precisar
+          rolar ou abrir outra aba pra saber em que pé está o pedido. */}
+      <div className="p-4 rounded-xl bg-[#181512] text-[#F9F6F0] flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="text-[10px] uppercase tracking-wider text-[#D8C5A3] font-semibold">Castros Interiores</p>
+          <h3 className="font-serif-display font-bold text-lg">Pedido {order.attendanceNumber}</h3>
+          <p className="text-[11px] text-[#A8A29E]">Aberto em {new Date(order.createdAt).toLocaleDateString('pt-BR')}</p>
+        </div>
+        <span className={`px-3 py-1.5 rounded-full text-xs font-bold ${headerStatusStyle}`}>{headerStatusLabel}</span>
       </div>
 
-      {/* Bloco Produto e Serviço */}
-      <div className="p-3.5 rounded-lg bg-white border border-[#E5DEC9] text-xs space-y-1">
-        <h4 className="font-bold text-[11px] uppercase tracking-wider text-[#181512]">Produto e Serviço</h4>
-        <p className="text-[#57534E]">
-          <strong className="text-[#181512]">Móvel/Produto:</strong> {formatMissingText(order.furnitureType)} ({formatMissingText(order.piecesCount)})
-        </p>
-        <p className="text-[#57534E]"><strong className="text-[#181512]">Serviço Desejado:</strong> {formatMissingText(order.desiredService)}</p>
-        {order.orderType !== 'Fabricação' && order.reportedDefects && (
-          <p className="text-[#57534E]"><strong className="text-[#181512]">Defeitos/Condição Relatada:</strong> {order.reportedDefects}</p>
-        )}
+      {/* Cliente + Produto lado a lado em telas maiores; empilhado em celular. */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        {/* Bloco Cliente — pra conferir antes de emitir o documento: endereço nunca
+            aparecia em lugar nenhum desta tela, só o nome/telefone. */}
+        <div className="p-3.5 rounded-lg bg-white border border-[#E5DEC9] text-xs space-y-1">
+          <h4 className="font-bold text-[11px] uppercase tracking-wider text-[#181512] flex items-center gap-1.5">
+            <User className="w-3.5 h-3.5 text-[#9A7138]" /> Cliente
+          </h4>
+          <p className="text-[#57534E]"><strong className="text-[#181512]">Nome:</strong> {formatMissingText(order.clientName)}</p>
+          <p className="text-[#57534E]"><strong className="text-[#181512]">Telefone/WhatsApp:</strong> {formatMissingText(order.clientPhone)}</p>
+          <p className={clientAddressLine ? 'text-[#57534E]' : 'text-amber-700 font-semibold'}>
+            <strong className="text-[#181512]">Endereço:</strong>{' '}
+            {clientAddressLine || 'Não informado ainda — confira na ficha de visita técnica antes de emitir o documento.'}
+          </p>
+        </div>
+
+        {/* Bloco Produto e Serviço */}
+        <div className="p-3.5 rounded-lg bg-white border border-[#E5DEC9] text-xs space-y-1">
+          <h4 className="font-bold text-[11px] uppercase tracking-wider text-[#181512]">Produto e Serviço</h4>
+          <p className="text-[#57534E]">
+            <strong className="text-[#181512]">Móvel/Produto:</strong> {formatMissingText(order.furnitureType)} ({formatMissingText(order.piecesCount)})
+          </p>
+          <p className="text-[#57534E]"><strong className="text-[#181512]">Serviço Desejado:</strong> {formatMissingText(order.desiredService)}</p>
+          {order.orderType !== 'Fabricação' && order.reportedDefects && (
+            <p className="text-[#57534E]"><strong className="text-[#181512]">Defeitos/Condição Relatada:</strong> {order.reportedDefects}</p>
+          )}
+        </div>
       </div>
 
-      {/* Bloco Tecido e Acabamento — derivado do orçamento itemizado (ver
-          resolveFabricChoice em utils/calculations.ts), nunca um campo inventado. */}
+      {/* Bloco Tecido — "a definir" até alguém confirmar de verdade (nome, cor,
+          foto real da amostra); a sugestão do orçamento (resolveFabricChoice)
+          só pré-preenche o nome no formulário, nunca conta como confirmação. */}
       <div className="p-3.5 rounded-lg bg-white border border-[#E5DEC9] text-xs space-y-2">
-        <h4 className="font-bold text-[11px] uppercase tracking-wider text-[#181512] flex items-center gap-1.5">
-          <Scissors className="w-3.5 h-3.5 text-[#9A7138]" /> Tecido e Acabamento
-        </h4>
-        {fabricChoice.items.length === 0 ? (
-          <p className="text-[#6B6257] italic">Nenhum tecido vinculado ainda no orçamento itemizado.</p>
-        ) : (
-          <div className="space-y-1.5">
-            {fabricChoice.items.map((item, idx) => (
-              <div key={idx} className="flex items-center gap-2">
-                {item.photoUrl && (
-                  <img src={item.photoUrl} alt={item.name} className="w-8 h-8 rounded object-cover border border-[#D6CFC5]" />
-                )}
-                <span className="text-[#57534E]">{item.name}{item.code ? ` — Código ${item.code}` : ''}</span>
+        <div className="flex items-center justify-between">
+          <h4 className="font-bold text-[11px] uppercase tracking-wider text-[#181512] flex items-center gap-1.5">
+            <Scissors className="w-3.5 h-3.5 text-[#9A7138]" /> Tecido e Acabamento
+          </h4>
+          {order.fabricSelection && !isEditingFabric && (
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">Confirmado</span>
+          )}
+        </div>
+
+        {!isEditingFabric && order.fabricSelection && (
+          <div className="flex items-center gap-3">
+            {order.fabricSelection.photoUrl && (
+              <img src={order.fabricSelection.photoUrl} alt={order.fabricSelection.name} className="w-16 h-16 rounded-lg object-cover border border-[#D6CFC5]" />
+            )}
+            <div className="space-y-0.5">
+              <p className="font-semibold text-[#181512]">{order.fabricSelection.name}{order.fabricSelection.color ? ` — ${order.fabricSelection.color}` : ''}</p>
+              <p className="text-[#6B6257] text-[11px]">Confirmado por {order.fabricSelection.confirmedBy} em {new Date(order.fabricSelection.confirmedAt).toLocaleString('pt-BR')}</p>
+              <div className="flex gap-2 pt-1">
+                <button type="button" onClick={() => setIsEditingFabric(true)} className="text-[11px] font-semibold text-[#9A7138] underline">Trocar</button>
+                <button type="button" disabled={isRemovingFabric} onClick={handleRemoveFabricSelection} className="text-[11px] font-semibold text-red-700 underline disabled:opacity-50">
+                  {isRemovingFabric ? 'Removendo...' : 'Remover'}
+                </button>
               </div>
-            ))}
+            </div>
           </div>
         )}
-        <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${fabricStatusStyle}`}>{fabricStatusLabel}</span>
+
+        {!isEditingFabric && !order.fabricSelection && (
+          <div className="space-y-2">
+            <p className="text-[#6B6257] italic">
+              Tecido a definir
+              {fabricChoice.status === 'sugerido' && ' — há um material de tecido/revestimento no orçamento interno, mas isso ainda não é uma confirmação com o cliente'}.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                if (!fabricName && fabricChoice.items[0]) setFabricName(fabricChoice.items[0].name);
+                setIsEditingFabric(true);
+              }}
+              className="px-3 py-1.5 rounded bg-[#9A7138] hover:bg-[#845E2B] text-white text-[11px] font-semibold"
+            >
+              Registrar Tecido Escolhido
+            </button>
+          </div>
+        )}
+
+        {isEditingFabric && (
+          <div className="space-y-2 p-3 rounded-lg bg-[#FAF8F5] border border-[#D6CFC5]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[#57534E] font-medium mb-1">Nome do Tecido</label>
+                <input type="text" value={fabricName} onChange={(e) => setFabricName(e.target.value)} className="w-full p-2 rounded border border-[#D6CFC5]" />
+              </div>
+              <div>
+                <label className="block text-[#57534E] font-medium mb-1">Cor</label>
+                <input type="text" value={fabricColor} onChange={(e) => setFabricColor(e.target.value)} className="w-full p-2 rounded border border-[#D6CFC5]" />
+              </div>
+              <div>
+                <label className="block text-[#57534E] font-medium mb-1">Foto da Amostra</label>
+                <input type="file" accept="image/*" onChange={(e) => handleFabricPhotoChange(e.target.files?.[0])} className="w-full text-[11px]" />
+              </div>
+              <div>
+                <label className="block text-[#57534E] font-medium mb-1">Confirmado por</label>
+                <input type="text" value={fabricConfirmedBy} onChange={(e) => setFabricConfirmedBy(e.target.value)} className="w-full p-2 rounded border border-[#D6CFC5]" />
+              </div>
+            </div>
+            {fabricPhotoDataUrl && <img src={fabricPhotoDataUrl} alt="Prévia" className="w-16 h-16 rounded-lg object-cover border border-[#D6CFC5]" />}
+            {fabricError && <p className="text-red-700">{fabricError}</p>}
+            <div className="flex gap-2">
+              <button type="button" disabled={isSavingFabric} onClick={handleSaveFabricSelection} className="px-3 py-1.5 rounded bg-[#181512] hover:bg-[#2E2722] disabled:opacity-50 text-white text-[11px] font-semibold">
+                {isSavingFabric ? 'Salvando...' : 'Confirmar Tecido'}
+              </button>
+              <button type="button" onClick={() => { setIsEditingFabric(false); setFabricError(null); }} className="px-3 py-1.5 rounded border border-[#D6CFC5] text-[#181512] text-[11px] font-semibold">
+                Cancelar
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Referência interna de custo de matéria-prima — NUNCA aparece no documento

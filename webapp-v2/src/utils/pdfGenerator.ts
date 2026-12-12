@@ -3827,22 +3827,25 @@ export async function generateOrderBudgetSheetPdf(
       : 'ORÇAMENTO DE REFORMA';
 
   doc.setFillColor(24, 21, 18);
-  doc.rect(15, 14, 180, 24, 'F');
-  drawCastrosLogoMark(doc, 23.5, 26, 6.5);
+  doc.rect(15, 14, 180, 28, 'F');
+  drawCastrosLogoMark(doc, 25, 28, 8);
   doc.setTextColor(249, 246, 240);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
-  doc.text(`${(settings.workshopName || 'CASTROS INTERIORES').toUpperCase()} — ${docTitle}`, 34, 24);
+  doc.setFontSize(16);
+  doc.text((settings.workshopName || 'CASTROS INTERIORES').toUpperCase(), 38, 25);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.setTextColor(212, 185, 140);
+  doc.setFontSize(10);
+  doc.setTextColor(216, 197, 163);
+  doc.text(docTitle, 38, 31.5);
+  doc.setFontSize(8.5);
+  doc.setTextColor(180, 170, 155);
   doc.text(
     `Atendimento: ${order.attendanceNumber}   |   Emitido em ${new Date().toLocaleDateString('pt-BR')}`,
-    34,
-    31.5
+    38,
+    37.5
   );
 
-  let cursorY = 46;
+  let cursorY = 50;
 
   // Dados fiscais da PRÓPRIA EMPRESA — nunca confundir com o endereço do
   // cliente, que tem sua própria seção logo abaixo (bloco "1").
@@ -3892,22 +3895,53 @@ export async function generateOrderBudgetSheetPdf(
   doc.text('2. PRODUTO E SERVIÇO CONTRATADO', 15, cursorY);
   cursorY += 3;
 
-  const productPhoto = order.photos.find((p) => p.uploadStatus === 'saved');
-  const photoColWidth = productPhoto ? 42 : 0;
-  const textStartX = 15 + (productPhoto ? photoColWidth + 5 : 0);
-  const tableWidth = 180 - (productPhoto ? photoColWidth + 5 : 0);
+  // Foto principal grande e proporcional + até 3 fotos laterais menores, quando
+  // existirem — antes só cabia uma fotinho pequena, sem nenhuma lateral.
+  const savedPhotos = order.photos.filter((p) => p.uploadStatus === 'saved');
+  const mainPhoto = savedPhotos[0];
+  const sidePhotos = savedPhotos.slice(1, 4);
+  const photoColWidth = mainPhoto ? 58 : 0;
+  const mainPhotoHeight = 46;
+  const sideThumbSize = 17;
+  const photoColHeight = mainPhoto ? mainPhotoHeight + (sidePhotos.length > 0 ? sideThumbSize + 3 : 0) : 0;
+  const textStartX = 15 + (mainPhoto ? photoColWidth + 6 : 0);
+  const tableWidth = 180 - (mainPhoto ? photoColWidth + 6 : 0);
 
-  if (productPhoto) {
-    const imgSource = productPhoto.imageUrl || productPhoto.thumbnailDataUrl || '';
+  if (mainPhoto) {
+    const imgSource = mainPhoto.imageUrl || mainPhoto.thumbnailDataUrl || '';
     const loaded = imgSource ? await loadProportionalImage(imgSource) : null;
     doc.setDrawColor(215, 208, 198);
     doc.setFillColor(252, 250, 247);
-    doc.rect(15, cursorY, photoColWidth, 38, 'FD');
+    doc.rect(15, cursorY, photoColWidth, mainPhotoHeight, 'FD');
     if (loaded) {
-      const ratio = Math.min((photoColWidth - 4) / loaded.width, 34 / loaded.height);
+      const ratio = Math.min((photoColWidth - 4) / loaded.width, (mainPhotoHeight - 4) / loaded.height);
       const drawW = loaded.width * ratio;
       const drawH = loaded.height * ratio;
-      doc.addImage(loaded.dataUrl, 'JPEG', 15 + (photoColWidth - drawW) / 2, cursorY + (38 - drawH) / 2, drawW, drawH);
+      doc.addImage(
+        loaded.dataUrl,
+        'JPEG',
+        15 + (photoColWidth - drawW) / 2,
+        cursorY + (mainPhotoHeight - drawH) / 2,
+        drawW,
+        drawH
+      );
+    }
+
+    for (let i = 0; i < sidePhotos.length; i++) {
+      const sp = sidePhotos[i];
+      const sx = 15 + i * (sideThumbSize + 2);
+      const sy = cursorY + mainPhotoHeight + 3;
+      const spSource = sp.imageUrl || sp.thumbnailDataUrl || '';
+      const spLoaded = spSource ? await loadProportionalImage(spSource) : null;
+      doc.setDrawColor(215, 208, 198);
+      doc.setFillColor(252, 250, 247);
+      doc.rect(sx, sy, sideThumbSize, sideThumbSize, 'FD');
+      if (spLoaded) {
+        const r = Math.min((sideThumbSize - 2) / spLoaded.width, (sideThumbSize - 2) / spLoaded.height);
+        const dw = spLoaded.width * r;
+        const dh = spLoaded.height * r;
+        doc.addImage(spLoaded.dataUrl, 'JPEG', sx + (sideThumbSize - dw) / 2, sy + (sideThumbSize - dh) / 2, dw, dh);
+      }
     }
   }
 
@@ -3927,64 +3961,60 @@ export async function generateOrderBudgetSheetPdf(
     body: serviceBodyRows,
   });
   const serviceTableEndY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
-  cursorY = Math.max(serviceTableEndY, productPhoto ? cursorY + 38 : cursorY) + 7;
+  cursorY = Math.max(serviceTableEndY, mainPhoto ? cursorY + photoColHeight : cursorY) + 7;
 
-  // 3. Tecido e acabamento escolhidos — derivado do orçamento itemizado (ver
-  // resolveFabricChoice); nunca inventa tecido/cor quando nada foi vinculado
-  // ainda, e deixa claro se é só sugestão ou já foi aceito pelo cliente.
+  // 3. Tecido e acabamento — SÓ mostra "confirmado" quando order.fabricSelection
+  // existir (registro explícito, com foto real da amostra), nunca inferido do
+  // orçamento itemizado. Antes da escolha, mostra "Tecido a definir" — nunca
+  // bloqueia a emissão do documento nem inventa um valor.
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
   doc.setTextColor(28, 25, 23);
   doc.text('3. TECIDO E ACABAMENTO', 15, cursorY);
   cursorY += 3;
 
-  // Lista o que está combinado na proposta, sem afirmar "aprovado" — isso só
-  // existiria com uma confirmação explícita do cliente especificamente sobre
-  // o tecido/cor (que hoje não é registrada em nenhum lugar); o aceite geral
-  // da negociação (preço/condições) não prova escolha de tecido.
-  const fabricChoice = resolveFabricChoice(itemizedBudget, materialsCatalog);
-
-  if (fabricChoice.items.length === 0) {
+  if (!order.fabricSelection) {
     doc.setFont('helvetica', 'italic');
     doc.setFontSize(8.5);
     doc.setTextColor(120, 113, 105);
-    doc.text('Tecido e acabamento ainda não definidos.', 15, cursorY + 4);
-    cursorY += 12;
+    doc.text('Tecido a definir — será escolhido e confirmado com o cliente antes da execução.', 15, cursorY + 4, {
+      maxWidth: 180,
+    });
+    cursorY += 14;
   } else {
-    const firstFabricPhoto = fabricChoice.items.find((i) => i.photoUrl)?.photoUrl;
-    const fabricPhotoW = firstFabricPhoto ? 30 : 0;
-    const fabricTextStartX = 15 + (firstFabricPhoto ? fabricPhotoW + 5 : 0);
-    const fabricTableWidth = 180 - (firstFabricPhoto ? fabricPhotoW + 5 : 0);
+    const fs = order.fabricSelection;
+    const fabricPhotoW = fs.photoUrl ? 34 : 0;
+    const fabricTextStartX = 15 + (fs.photoUrl ? fabricPhotoW + 6 : 0);
     const fabricBlockStartY = cursorY;
 
-    if (firstFabricPhoto) {
-      const loaded = await loadProportionalImage(firstFabricPhoto);
+    if (fs.photoUrl) {
+      const loaded = await loadProportionalImage(fs.photoUrl);
       doc.setDrawColor(215, 208, 198);
       doc.setFillColor(252, 250, 247);
-      doc.rect(15, cursorY, fabricPhotoW, 26, 'FD');
+      doc.rect(15, cursorY, fabricPhotoW, 30, 'FD');
       if (loaded) {
-        const ratio = Math.min((fabricPhotoW - 4) / loaded.width, 22 / loaded.height);
+        const ratio = Math.min((fabricPhotoW - 4) / loaded.width, 26 / loaded.height);
         const drawW = loaded.width * ratio;
         const drawH = loaded.height * ratio;
-        doc.addImage(loaded.dataUrl, 'JPEG', 15 + (fabricPhotoW - drawW) / 2, cursorY + (26 - drawH) / 2, drawW, drawH);
+        doc.addImage(loaded.dataUrl, 'JPEG', 15 + (fabricPhotoW - drawW) / 2, cursorY + (30 - drawH) / 2, drawW, drawH);
       }
     }
 
-    autoTable(doc, {
-      startY: fabricBlockStartY,
-      margin: { left: fabricTextStartX, right: 15 },
-      tableWidth: fabricTableWidth,
-      theme: 'grid',
-      styles: { fontSize: 8.5, cellPadding: 2, textColor: [28, 25, 23], lineColor: [220, 214, 205] },
-      headStyles: { fillColor: [45, 40, 35], textColor: [255, 255, 255] },
-      head: [['Tecido/Revestimento', 'Código']],
-      body: fabricChoice.items.map((i) => [i.name, i.code || '—']),
-    });
-    cursorY = Math.max(
-      (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY,
-      firstFabricPhoto ? fabricBlockStartY + 26 : fabricBlockStartY
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(31, 107, 71);
+    doc.text(`${fs.name}${fs.color ? ` — ${fs.color}` : ''}`, fabricTextStartX, fabricBlockStartY + 5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(87, 83, 78);
+    doc.text(
+      `Tecido confirmado por ${fs.confirmedBy} em ${new Date(fs.confirmedAt).toLocaleDateString('pt-BR')}.`,
+      fabricTextStartX,
+      fabricBlockStartY + 11,
+      { maxWidth: 180 - (fabricTextStartX - 15) }
     );
-    cursorY += 8;
+
+    cursorY = Math.max(fabricBlockStartY + (fs.photoUrl ? 30 : 12), fabricBlockStartY + 11) + 8;
   }
 
   if (cursorY > 230) {

@@ -234,6 +234,20 @@ export interface BudgetLineItem {
   unitCostCents: number | null; // null means "pendente"
 }
 
+// Registro explícito de que ALGUÉM escolheu de verdade o tecido/revestimento
+// para este pedido — distinto de um item de Material no orçamento (que é só
+// custo interno) e distinto de uma sugestão automática. catalogItemId é
+// opcional porque a escolha pode vir de uma amostra real que ainda não tem
+// cadastro no catálogo de materiais.
+export interface FabricSelection {
+  name: string;
+  color?: string;
+  catalogItemId?: string;
+  photoUrl?: string;
+  confirmedBy: string;
+  confirmedAt: string;
+}
+
 export interface BudgetData {
   items: BudgetLineItem[];
   cuttingPlanConfirmed?: boolean;
@@ -1086,6 +1100,12 @@ export interface AttendanceRecord {
   city?: string;
   fullAddress?: string; // endereço completo, quando necessário para retirada/entrega
   complaints?: ComplaintEntry[];
+  // Tecido/revestimento REALMENTE escolhido e confirmado — nunca inferido
+  // automaticamente de um item do orçamento (ver resolveFabricChoice, que só
+  // sugere). Só existe depois de alguém registrar explicitamente a escolha
+  // (com foto real da amostra, nome e cor), nunca antes — até lá, a tela
+  // mostra "Tecido a definir" sem bloquear o atendimento.
+  fabricSelection?: FabricSelection;
 
   // Origem do contato quando vindo de um canal integrado (ex.: WhatsApp). Só preenchido
   // quando a origem puder ser identificada de verdade — nunca "chute" a partir de um clique

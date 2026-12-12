@@ -17861,6 +17861,120 @@ Leia SOMENTE o que está realmente impresso no cupom — nunca invente item, qua
     }
   });
 
+  // Registra a escolha REAL de tecido/revestimento — só existe quando alguém
+  // confirma explicitamente aqui (nome, cor, foto real da amostra), nunca
+  // inferido de um item de Material do orçamento (esse continua só sugestão,
+  // ver resolveFabricChoice). Sobrescreve qualquer escolha anterior.
+  app.post('/api/orders/:id/fabric-selection', (req, res) => {
+    try {
+      const store = loadStore();
+      const { id } = req.params;
+      const order = store.attendances.find((a) => a.id === id);
+      if (!order) {
+        res.status(404).json({ error: 'Pedido não encontrado.' });
+        return;
+      }
+      const { name, color, catalogItemId, photoDataUrl, confirmedBy } = req.body as {
+        name: string;
+        color?: string;
+        catalogItemId?: string;
+        photoDataUrl?: string;
+        confirmedBy: string;
+      };
+      if (!name || !name.trim()) {
+        res.status(400).json({ error: 'Informe o nome do tecido escolhido.' });
+        return;
+      }
+      if (!confirmedBy || !confirmedBy.trim()) {
+        res.status(400).json({ error: 'Informe quem está confirmando a escolha do tecido.' });
+        return;
+      }
+
+      let photoUrl: string | undefined;
+      if (photoDataUrl) {
+        const match = photoDataUrl.match(/^data:([^;]+);base64,(.+)$/);
+        if (!match) {
+          res.status(400).json({ error: 'Formato de imagem inválido.' });
+          return;
+        }
+        const detectedMime = match[1] || 'image/jpeg';
+        const base64Data = match[2];
+        const ext = detectedMime.includes('png') ? '.png' : detectedMime.includes('webp') ? '.webp' : '.jpg';
+        const safeFileName = `fabric_${order.id}_${Date.now()}${ext}`;
+        savePhotoFile(safeFileName, Buffer.from(base64Data, 'base64'), detectedMime);
+        photoUrl = `/api/photos/${safeFileName}`;
+      }
+
+      const now = new Date().toISOString();
+      order.fabricSelection = {
+        name: name.trim(),
+        color: color?.trim() || undefined,
+        catalogItemId: catalogItemId || undefined,
+        photoUrl: photoUrl || order.fabricSelection?.photoUrl,
+        confirmedBy: confirmedBy.trim(),
+        confirmedAt: now,
+      };
+      order.updatedAt = now;
+      order.auditHistory.unshift({
+        id: `aud-${Date.now()}`,
+        timestamp: now,
+        actor: confirmedBy.trim(),
+        stage: 'Negociação',
+        action: 'Tecido confirmado',
+        details: `Tecido: ${name.trim()}${color ? ` — ${color.trim()}` : ''}.`,
+      });
+
+      saveStore(store);
+      broadcastRealtimeEvent({
+        type: 'attendance:updated',
+        timestamp: now,
+        sourceStationName: confirmedBy.trim(),
+        attendance: order,
+      });
+      res.json({ ok: true, order });
+    } catch (error) {
+      console.error('Erro ao registrar tecido escolhido:', error);
+      res.status(500).json({ error: 'Erro ao registrar tecido escolhido.' });
+    }
+  });
+
+  // Desfaz uma confirmação de tecido feita por engano — volta pro estado
+  // "a definir", nunca apaga silenciosamente sem deixar rastro no histórico.
+  app.delete('/api/orders/:id/fabric-selection', (req, res) => {
+    try {
+      const store = loadStore();
+      const { id } = req.params;
+      const order = store.attendances.find((a) => a.id === id);
+      if (!order?.fabricSelection) {
+        res.status(404).json({ error: 'Nenhuma escolha de tecido registrada para este pedido.' });
+        return;
+      }
+      const previous = order.fabricSelection;
+      order.fabricSelection = undefined;
+      const now = new Date().toISOString();
+      order.updatedAt = now;
+      order.auditHistory.unshift({
+        id: `aud-${Date.now()}`,
+        timestamp: now,
+        actor: 'Sistema',
+        stage: 'Negociação',
+        action: 'Confirmação de tecido removida',
+        details: `Tecido que estava confirmado: ${previous.name}${previous.color ? ` — ${previous.color}` : ''}.`,
+      });
+      saveStore(store);
+      broadcastRealtimeEvent({
+        type: 'attendance:updated',
+        timestamp: now,
+        sourceStationName: 'Sistema',
+        attendance: order,
+      });
+      res.json({ ok: true, order });
+    } catch (error) {
+      console.error('Erro ao remover escolha de tecido:', error);
+      res.status(500).json({ error: 'Erro ao remover escolha de tecido.' });
+    }
+  });
+
   // Proprietário — aprova (ou rejeita) uma exceção de política (ex.: desconto acima do
   // máximo configurado). Só depois disso o aceite/recusa do cliente pode ser registrado.
   app.post('/api/orders/:id/negotiation/approve-exception', (req, res) => {
