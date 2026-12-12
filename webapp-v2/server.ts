@@ -15678,10 +15678,18 @@ Lembre-se: NUNCA mencione defeitos técnicos, materiais de oficina ou custos int
         orderId,
         financialUpdates,
         newTransaction,
+        removeTransactionId,
+        removeReason,
       } = req.body as {
         orderId: string;
         financialUpdates?: Partial<OrderFinancialData>;
         newTransaction?: Omit<FinancialTransaction, 'id' | 'createdAt'>;
+        // Cancela um lançamento feito por engano (ex.: negociação registrada errada)
+        // — nunca edita o valor de um lançamento existente, só remove e deixa
+        // registro no histórico de auditoria do pedido (ver abaixo), pra sempre dar
+        // pra reconstituir o que aconteceu de verdade.
+        removeTransactionId?: string;
+        removeReason?: string;
       };
 
       const order = store.attendances.find((a) => a.id === orderId);
@@ -15743,6 +15751,16 @@ Lembre-se: NUNCA mencione defeitos técnicos, materiais de oficina ou custos int
         fin.transactions.push(trans);
       }
 
+      let removedTransaction: FinancialTransaction | undefined;
+      if (removeTransactionId) {
+        removedTransaction = fin.transactions.find((t) => t.id === removeTransactionId);
+        if (!removedTransaction) {
+          res.status(404).json({ error: 'Lançamento financeiro não encontrado — pode já ter sido removido.' });
+          return;
+        }
+        fin.transactions = fin.transactions.filter((t) => t.id !== removeTransactionId);
+      }
+
       // Recalcular totais financeiros
       const direct = Number(fin.costDirectCents) || 0;
       const overhead = Number(fin.overheadShareCents) || 0;
@@ -15792,6 +15810,20 @@ Lembre-se: NUNCA mencione defeitos técnicos, materiais de oficina ou custos int
 
       const now = new Date().toISOString();
       order.updatedAt = now;
+      if (removedTransaction) {
+        order.auditHistory.unshift({
+          id: `aud-${Date.now()}-rm`,
+          timestamp: now,
+          actor: 'Mila (Administração Financeira)',
+          stage: 'Mesa Financeira',
+          action: 'Lançamento financeiro cancelado',
+          details: `Cancelado: "${removedTransaction.description}" — ${
+            removedTransaction.type === 'receita_cliente' ? '+' : '-'
+          } R$ ${(removedTransaction.amountCents / 100).toFixed(2)} (status era "${removedTransaction.status}")${
+            removeReason ? ` — motivo: ${removeReason}` : ''
+          }.`,
+        });
+      }
       order.auditHistory.unshift({
         id: `aud-${Date.now()}`,
         timestamp: now,

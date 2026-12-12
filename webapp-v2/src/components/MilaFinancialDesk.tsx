@@ -259,6 +259,36 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
     }
   };
 
+  // Cancelamento de lançamento feito por engano (ex.: negociação registrada
+  // errada) — exige confirmação em 2 cliques, mesmo padrão já usado em outras
+  // exclusões sensíveis deste app, já que mexe com valores financeiros do pedido.
+  const [confirmRemoveTxId, setConfirmRemoveTxId] = useState<string | null>(null);
+  const [isRemovingTx, setIsRemovingTx] = useState(false);
+  const [removeTxError, setRemoveTxError] = useState<string | null>(null);
+
+  const handleRemoveTransaction = async (transactionId: string) => {
+    setIsRemovingTx(true);
+    setRemoveTxError(null);
+    try {
+      const res = await fetch('/api/orders/financial', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ orderId: order.id, removeTransactionId: transactionId }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok && data.order) {
+        onUpdateOrder(data.order);
+        setConfirmRemoveTxId(null);
+      } else {
+        setRemoveTxError(data.error || 'Erro ao cancelar lançamento — tente novamente.');
+      }
+    } catch (err) {
+      setRemoveTxError(err instanceof Error ? err.message : 'Erro de comunicação ao cancelar o lançamento.');
+    } finally {
+      setIsRemovingTx(false);
+    }
+  };
+
   const activeSellingPrice =
     fin.approvedSellingPriceCents !== null && fin.approvedSellingPriceCents !== undefined
       ? fin.approvedSellingPriceCents
@@ -745,6 +775,11 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
             </form>
 
             {/* Tabela de Lançamentos */}
+            {removeTxError && (
+              <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-900">
+                {removeTxError}
+              </div>
+            )}
             <div className="overflow-x-auto border border-[#E5DEC9] rounded-xl">
               <table className="w-full text-left border-collapse text-xs">
                 <thead>
@@ -754,12 +789,13 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
                     <th className="py-2.5 px-3">Descrição</th>
                     <th className="py-2.5 px-3 text-center">Status</th>
                     <th className="py-2.5 px-3 text-right">Valor</th>
+                    <th className="py-2.5 px-3 text-center">Ações</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFECE6]">
                   {fin.transactions.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="py-6 text-center text-[#6B6257]">
+                      <td colSpan={6} className="py-6 text-center text-[#6B6257]">
                         Nenhum lançamento financeiro registrado neste pedido ainda.
                       </td>
                     </tr>
@@ -805,6 +841,39 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
                           }`}
                         >
                           {tx.type === 'receita_cliente' ? '+' : '-'} {formatCurrencyBRL(tx.amountCents)}
+                        </td>
+                        <td className="py-2.5 px-3 text-center">
+                          {confirmRemoveTxId === tx.id ? (
+                            <div className="flex items-center justify-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isRemovingTx}
+                                onClick={() => handleRemoveTransaction(tx.id)}
+                                className="px-2 py-1 rounded bg-red-700 hover:bg-red-800 disabled:opacity-50 text-white text-[10px] font-bold"
+                              >
+                                {isRemovingTx ? 'Cancelando...' : 'Confirmar'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRemoveTxId(null)}
+                                className="px-2 py-1 rounded border border-[#D6CFC5] text-[#181512] text-[10px] font-semibold"
+                              >
+                                Voltar
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRemoveTxError(null);
+                                setConfirmRemoveTxId(tx.id);
+                              }}
+                              title="Cancelar este lançamento"
+                              className="p-1.5 rounded text-red-700 hover:bg-red-50"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </td>
                       </tr>
                     ))
