@@ -3938,19 +3938,17 @@ export async function generateOrderBudgetSheetPdf(
   doc.text('3. TECIDO E ACABAMENTO', 15, cursorY);
   cursorY += 3;
 
-  const fabricChoice = resolveFabricChoice(itemizedBudget, materialsCatalog, negotiation?.clientDecision);
-  const fabricStatusLabel =
-    fabricChoice.status === 'aprovado_pelo_cliente'
-      ? 'Aprovado pelo cliente'
-      : fabricChoice.status === 'aguardando_aprovacao'
-      ? 'Sugerido — aguardando aprovação do cliente'
-      : 'Nenhum tecido definido ainda';
+  // Lista o que está combinado na proposta, sem afirmar "aprovado" — isso só
+  // existiria com uma confirmação explícita do cliente especificamente sobre
+  // o tecido/cor (que hoje não é registrada em nenhum lugar); o aceite geral
+  // da negociação (preço/condições) não prova escolha de tecido.
+  const fabricChoice = resolveFabricChoice(itemizedBudget, materialsCatalog);
 
   if (fabricChoice.items.length === 0) {
     doc.setFont('helvetica', 'italic');
     doc.setFontSize(8.5);
     doc.setTextColor(120, 113, 105);
-    doc.text(fabricStatusLabel, 15, cursorY + 4);
+    doc.text('Tecido e acabamento ainda não definidos.', 15, cursorY + 4);
     cursorY += 12;
   } else {
     const firstFabricPhoto = fabricChoice.items.find((i) => i.photoUrl)?.photoUrl;
@@ -3986,16 +3984,7 @@ export async function generateOrderBudgetSheetPdf(
       (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY,
       firstFabricPhoto ? fabricBlockStartY + 26 : fabricBlockStartY
     );
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8.5);
-    doc.setTextColor(
-      fabricChoice.status === 'aprovado_pelo_cliente' ? 31 : 154,
-      fabricChoice.status === 'aprovado_pelo_cliente' ? 107 : 113,
-      fabricChoice.status === 'aprovado_pelo_cliente' ? 71 : 56
-    );
-    doc.text(`Status: ${fabricStatusLabel}`, 15, cursorY + 5);
-    cursorY += 13;
+    cursorY += 8;
   }
 
   if (cursorY > 230) {
@@ -4003,55 +3992,33 @@ export async function generateOrderBudgetSheetPdf(
     cursorY = 20;
   }
 
-  // 4. Valores — o orçamento homologado (ponto de partida, calculado a partir
-  // dos materiais/mão de obra) e o valor final negociado são campos
-  // DIFERENTES por desenho (ver negotiation.finalPriceCents, que nasce
-  // pré-preenchido com o homologado mas é editável na negociação real) —
-  // nunca a mesma coisa impressa duas vezes por engano. Mostrar os dois lado
-  // a lado SEM essa explicação foi o que pareceu um erro de R$390 vs R$800.
+  // 4. Valores — o documento do cliente mostra SOMENTE o preço negociado de
+  // verdade (negotiation.finalPriceCents). itemizedBudget.totalSellingPriceCents
+  // é só referência interna de custo de matéria-prima (ver nota em
+  // resolveFabricChoice/painel) — nunca aparece aqui, e nunca se fala em
+  // "acréscimo" em relação a ele, porque não há nenhuma confirmação de que
+  // aquele valor interno tenha sido proposto ou reajustado com o cliente.
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
   doc.setTextColor(28, 25, 23);
   doc.text('4. VALORES E CONDIÇÕES COMERCIAIS', 15, cursorY);
   cursorY += 3;
 
-  const homologatedCents = itemizedBudget?.totalSellingPriceCents ?? null;
   const finalCents = negotiation?.finalPriceCents ?? null;
-  const diffCents = homologatedCents != null && finalCents != null ? finalCents - homologatedCents : null;
 
   autoTable(doc, {
     startY: cursorY,
     margin: { left: 15, right: 15 },
     theme: 'grid',
-    styles: { fontSize: 8.5, cellPadding: 2.5, textColor: [28, 25, 23], lineColor: [220, 214, 205] },
+    styles: { fontSize: 9, cellPadding: 3, textColor: [28, 25, 23], lineColor: [220, 214, 205] },
     body: [
       [
-        'Orçamento Inicial Homologado',
-        homologatedCents != null ? formatCurrencyBRL(homologatedCents) : 'Pendente',
-      ],
-      [
-        'Valor Final Negociado (válido para o cliente)',
+        'Valor Negociado',
         finalCents != null ? formatCurrencyBRL(finalCents) : 'Ainda não negociado',
       ],
     ],
   });
-  cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 2;
-
-  if (diffCents != null && diffCents !== 0) {
-    doc.setFont('helvetica', 'italic');
-    doc.setFontSize(8);
-    doc.setTextColor(120, 113, 105);
-    doc.text(
-      `O valor final foi ${diffCents > 0 ? 'acrescido em' : 'reduzido em'} ${formatCurrencyBRL(
-        Math.abs(diffCents)
-      )} em relação ao orçamento inicial, conforme negociação registrada abaixo.`,
-      15,
-      cursorY + 4,
-      { maxWidth: 180 }
-    );
-    cursorY += 9;
-  }
-  cursorY += 5;
+  cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 7;
 
   const balanceModeLabels: Record<string, string> = {
     parcelado: 'Parcelado',

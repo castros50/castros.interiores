@@ -232,19 +232,13 @@ export const OrderNegotiationPanel: React.FC<OrderNegotiationPanelProps> = ({
     .reduce((sum, t) => sum + (t.amountPaidCents ?? t.amountCents ?? 0), 0);
   const balanceDueCents = Math.max(0, (negotiation?.finalPriceCents ?? 0) - confirmedPaidCents);
   const clientAddressLine = [order.fullAddress, order.neighborhood, order.city].filter(Boolean).join(', ');
-  const fabricChoice = resolveFabricChoice(itemizedBudget, materialsCatalog, negotiation?.clientDecision);
-  const fabricStatusLabel =
-    fabricChoice.status === 'aprovado_pelo_cliente'
-      ? 'Aprovado pelo cliente'
-      : fabricChoice.status === 'aguardando_aprovacao'
-      ? 'Sugerido — aguardando aprovação do cliente'
-      : 'Nenhum tecido definido ainda';
-  const fabricStatusStyle =
-    fabricChoice.status === 'aprovado_pelo_cliente'
-      ? 'bg-emerald-100 text-emerald-800'
-      : fabricChoice.status === 'aguardando_aprovacao'
-      ? 'bg-amber-100 text-amber-800'
-      : 'bg-stone-100 text-stone-700';
+  // O aceite geral da negociação (preço/condições) NÃO prova que o cliente
+  // aprovou especificamente este tecido/cor — não existe hoje um registro de
+  // confirmação dedicado a isso, então nunca se afirma "aprovado" aqui, só
+  // "sugerido" (está no orçamento) ou "nenhum definido".
+  const fabricChoice = resolveFabricChoice(itemizedBudget, materialsCatalog);
+  const fabricStatusLabel = fabricChoice.status === 'sugerido' ? 'Sugerido — ainda sem confirmação registrada do cliente' : 'Nenhum tecido definido ainda';
+  const fabricStatusStyle = fabricChoice.status === 'sugerido' ? 'bg-amber-100 text-amber-800' : 'bg-stone-100 text-stone-700';
 
   return (
     <div className="space-y-4">
@@ -297,10 +291,17 @@ export const OrderNegotiationPanel: React.FC<OrderNegotiationPanelProps> = ({
         <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${fabricStatusStyle}`}>{fabricStatusLabel}</span>
       </div>
 
-      {/* Resumo do orçamento homologado */}
+      {/* Referência interna de custo de matéria-prima — NUNCA aparece no documento
+          do cliente (ver generateOrderBudgetSheetPdf): é só o cálculo a partir dos
+          materiais/mão de obra, não uma proposta feita ao cliente nem prova de
+          reajuste. O que vale pro cliente é só o "Valor Final" da negociação,
+          abaixo. */}
       <div className="p-3.5 rounded-lg bg-[#F3EFE6] border border-[#D6CFC5] text-xs space-y-1">
         <div className="flex items-start justify-between gap-2">
-          <p className="font-semibold text-[#181512]">Orçamento homologado por {itemizedBudget.responsibleName || 'Mila'} (valor inicial — veja o "Valor Final" abaixo, na negociação)</p>
+          <p className="font-semibold text-[#181512]">
+            Referência interna de custo (matéria-prima), calculada por {itemizedBudget.responsibleName || 'Mila'} —{' '}
+            <span className="font-normal text-[#6B6257]">uso só interno, nunca aparece no documento do cliente</span>
+          </p>
           <button
             type="button"
             onClick={() => generateOrderBudgetSheetPdf(order, settings, materialsCatalog)}
@@ -315,7 +316,7 @@ export const OrderNegotiationPanel: React.FC<OrderNegotiationPanelProps> = ({
           </p>
         ))}
         <p className="font-bold text-[#181512]">
-          Total homologado: {itemizedBudget.totalSellingPriceCents != null ? formatCurrencyBRL(itemizedBudget.totalSellingPriceCents) : 'pendente'}
+          Total da referência interna: {itemizedBudget.totalSellingPriceCents != null ? formatCurrencyBRL(itemizedBudget.totalSellingPriceCents) : 'pendente'}
         </p>
       </div>
 
@@ -324,7 +325,7 @@ export const OrderNegotiationPanel: React.FC<OrderNegotiationPanelProps> = ({
         <h4 className="font-bold text-xs uppercase tracking-wider text-[#181512]">Termos da Negociação</h4>
         <div className="grid grid-cols-2 gap-2.5 text-xs">
           <div>
-            <label className="block text-[#57534E] font-medium mb-1">Valor Final (R$) — este é o que vale para o cliente, pode ser diferente do homologado acima</label>
+            <label className="block text-[#57534E] font-medium mb-1">Valor Negociado (R$) — este é o único valor que vale para o cliente e que aparece no documento dele</label>
             <input type="number" value={finalPriceCents} onChange={(e) => setFinalPriceCents(parseFloat(e.target.value) || 0)} className="w-full p-2 rounded border border-[#D6CFC5]" />
           </div>
           <div>

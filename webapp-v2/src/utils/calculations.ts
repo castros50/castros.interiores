@@ -410,11 +410,14 @@ export interface FabricChoiceItem {
 
 export interface FabricChoiceInfo {
   // 'nenhum_definido': nenhum item de tecido/revestimento no orçamento ainda —
-  // nunca inventa um. 'aguardando_aprovacao': já tem tecido escolhido no
-  // orçamento, mas o cliente ainda não decidiu (negotiation.clientDecision
-  // vazio). 'aprovado_pelo_cliente': cliente já aceitou a negociação com este
-  // orçamento, então o tecido está confirmado de verdade, não só sugerido.
-  status: 'nenhum_definido' | 'aguardando_aprovacao' | 'aprovado_pelo_cliente';
+  // nunca inventa um. 'sugerido': há tecido vinculado no orçamento, mas isso
+  // sozinho NUNCA prova que o cliente o escolheu de verdade — o cliente
+  // aceitar a negociação (preço/condições) é uma decisão sobre o NEGÓCIO, não
+  // sobre qual tecido/cor específico foi combinado. Só existiria um terceiro
+  // status ("aprovado") se um dia houver um registro explícito de aprovação
+  // do tecido em si — não existe esse campo hoje, então nunca se afirma
+  // aprovação aqui.
+  status: 'nenhum_definido' | 'sugerido';
   items: FabricChoiceItem[];
 }
 
@@ -425,8 +428,7 @@ export interface FabricChoiceInfo {
 // pra nunca divergir entre o que a Mila vê na tela e o que vai pro cliente.
 export function resolveFabricChoice(
   itemizedBudget: ItemizedBudget | undefined,
-  materialsCatalog: MaterialCatalogItem[],
-  clientDecision: 'aceito' | 'recusado' | undefined
+  materialsCatalog: MaterialCatalogItem[]
 ): FabricChoiceInfo {
   const catalogById = new Map(materialsCatalog.map((m) => [m.id, m]));
   const items: FabricChoiceItem[] = (itemizedBudget?.byProduct || [])
@@ -443,8 +445,5 @@ export function resolveFabricChoice(
       };
     });
 
-  const status: FabricChoiceInfo['status'] =
-    items.length === 0 ? 'nenhum_definido' : clientDecision === 'aceito' ? 'aprovado_pelo_cliente' : 'aguardando_aprovacao';
-
-  return { status, items };
+  return { status: items.length === 0 ? 'nenhum_definido' : 'sugerido', items };
 }
