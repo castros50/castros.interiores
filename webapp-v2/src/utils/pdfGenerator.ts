@@ -3845,19 +3845,26 @@ export async function generateOrderBudgetSheetPdf(
     37.5
   );
 
-  let cursorY = 50;
-
-  // Dados fiscais da PRÓPRIA EMPRESA — nunca confundir com o endereço do
-  // cliente, que tem sua própria seção logo abaixo (bloco "1").
+  // Faixa de identidade fiscal da empresa — soldada ao cabeçalho escuro (sem
+  // vão entre os dois blocos), com um friso dourado na emenda, pra ler como
+  // uma única peça de cabeçalho em vez de um texto solto boiando na página.
+  const legalBandY = 14 + 28;
+  const legalBandHeight = 12;
+  doc.setFillColor(238, 231, 215);
+  doc.rect(15, legalBandY, 180, legalBandHeight, 'F');
+  doc.setDrawColor(154, 113, 56);
+  doc.setLineWidth(0.7);
+  doc.line(15, legalBandY, 195, legalBandY);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(74, 59, 36);
+  doc.text(`${COMPANY_LEGAL_INFO.legalName} — CNPJ ${COMPANY_LEGAL_INFO.cnpj}`, 20, legalBandY + 5);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.setTextColor(87, 83, 78);
-  doc.text(
-    [`${COMPANY_LEGAL_INFO.legalName} — CNPJ ${COMPANY_LEGAL_INFO.cnpj}`, COMPANY_LEGAL_INFO.addressLine],
-    15,
-    cursorY
-  );
-  cursorY += 14;
+  doc.setFontSize(7.5);
+  doc.setTextColor(120, 105, 75);
+  doc.text(COMPANY_LEGAL_INFO.addressLine, 20, legalBandY + 9.3);
+
+  let cursorY = legalBandY + legalBandHeight + 8;
 
   // 1. Dados do cliente e endereço — endereço do cliente nunca existiu aqui
   // antes (só o da empresa, acima); vem do que já foi registrado na visita
