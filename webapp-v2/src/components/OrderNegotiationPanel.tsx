@@ -405,10 +405,7 @@ export const OrderNegotiationPanel: React.FC<OrderNegotiationPanelProps> = ({
             </p>
             <button
               type="button"
-              onClick={() => {
-                if (!fabricName && fabricChoice.items[0]) setFabricName(fabricChoice.items[0].name);
-                setIsEditingFabric(true);
-              }}
+              onClick={() => setIsEditingFabric(true)}
               className="px-3 py-1.5 rounded bg-[#9A7138] hover:bg-[#845E2B] text-white text-[11px] font-semibold"
             >
               Registrar Tecido Escolhido
