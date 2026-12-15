@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { CheckCircle2, AlertTriangle, RotateCcw, PhoneCall, X } from 'lucide-react';
-import { AttendanceRecord, NegotiationResult } from '../types';
+import { CheckCircle2, AlertTriangle, RotateCcw, PhoneCall, X, FileDown } from 'lucide-react';
+import { AttendanceRecord, NegotiationResult, WorkshopSettings } from '../types';
 import { formatCurrencyBRL } from '../utils/calculations';
+import { generateClosingReceiptPdf } from '../utils/pdfGenerator';
 import {
   ATTENDANCE_STAGE_LABELS,
   NEGOTIATION_RESULT_LABELS,
@@ -14,6 +15,7 @@ import {
 
 interface AttendanceClosurePanelProps {
   attendance: AttendanceRecord;
+  settings: WorkshopSettings;
   defaultOperatorName?: string;
   onUpdateOrder: (updated: AttendanceRecord) => void;
 }
@@ -29,6 +31,7 @@ const CLOSURE_RESULT_OPTIONS: NegotiationResult[] = [
 
 export const AttendanceClosurePanel: React.FC<AttendanceClosurePanelProps> = ({
   attendance,
+  settings,
   defaultOperatorName,
   onUpdateOrder,
 }) => {
@@ -269,6 +272,13 @@ export const AttendanceClosurePanel: React.FC<AttendanceClosurePanelProps> = ({
               .
             </p>
           )}
+          <button
+            type="button"
+            onClick={() => generateClosingReceiptPdf(attendance, settings)}
+            className="mt-1 px-3 py-1.5 rounded-lg bg-[#181512] hover:bg-[#2E2722] text-white text-[11px] font-semibold flex items-center gap-1.5"
+          >
+            <FileDown className="w-3.5 h-3.5" /> Baixar Comprovante de Fechamento
+          </button>
         </div>
       )}
 

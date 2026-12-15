@@ -606,6 +606,7 @@ export const ManufacturingWorkspace: React.FC<ManufacturingWorkspaceProps> = ({
 
       <AttendanceClosurePanel
         attendance={attendance}
+        settings={settings}
         defaultOperatorName={attendance.reviewerName || undefined}
         onUpdateOrder={(updated) => onUpdateDraft(updated)}
       />

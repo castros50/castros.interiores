@@ -166,6 +166,7 @@ const OPINION_CONCLUSIONS: OpinionConclusion[] = [
 
 export const AttendanceWorkspace: React.FC<AttendanceWorkspaceProps> = ({
   attendance,
+  settings,
   materialsCatalog,
   geminiConfigured,
   isSaving,
@@ -857,6 +858,7 @@ export const AttendanceWorkspace: React.FC<AttendanceWorkspaceProps> = ({
 
       <AttendanceClosurePanel
         attendance={attendance}
+        settings={settings}
         defaultOperatorName={attendance.reviewerName || undefined}
         onUpdateOrder={(updated) => onUpdateDraft(updated)}
       />

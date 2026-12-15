@@ -3806,6 +3806,145 @@ export function generatePaymentReceiptPdf(
   doc.save(`Recibo_${order.attendanceNumber}_${transaction.id}.pdf`);
 }
 
+// Comprovante de fechamento — para atendimentos ENCERRADOS COM VENDA que nunca
+// passaram pelo fluxo completo de orçamento itemizado/negociação da Mila (ex.:
+// venda fechada e encerrada direto pelo atendimento, sem montar orçamento por
+// produto antes) — por isso lê só de order.closure (sempre existe quando o
+// atendimento está encerrado) e dos dados básicos já cadastrados, nunca de
+// itemizedBudget/negotiation (que podem não existir aqui). Disponível sempre
+// que order.closure existir, independente do estado do orçamento itemizado —
+// ver AttendanceClosurePanel.tsx, que é o único lugar que chama isto.
+export function generateClosingReceiptPdf(order: AttendanceRecord, settings: WorkshopSettings): void {
+  if (!order.closure) {
+    throw new Error('Este atendimento ainda não foi encerrado — não há dados de fechamento para gerar o comprovante.');
+  }
+  const closure = order.closure;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+
+  doc.setFillColor(24, 21, 18);
+  doc.rect(15, 14, 180, 28, 'F');
+  drawCastrosLogoMark(doc, 25, 28, 8);
+  doc.setTextColor(249, 246, 240);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.text((settings.workshopName || 'CASTROS INTERIORES').toUpperCase(), 38, 25);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10);
+  doc.setTextColor(216, 197, 163);
+  doc.text('COMPROVANTE DE FECHAMENTO', 38, 31.5);
+  doc.setFontSize(8.5);
+  doc.setTextColor(180, 170, 155);
+  doc.text(
+    `Atendimento: ${order.attendanceNumber}   |   Emitido em ${new Date().toLocaleDateString('pt-BR')}`,
+    38,
+    37.5
+  );
+
+  const legalBandY = 14 + 28;
+  const legalBandHeight = 12;
+  doc.setFillColor(238, 231, 215);
+  doc.rect(15, legalBandY, 180, legalBandHeight, 'F');
+  doc.setDrawColor(154, 113, 56);
+  doc.setLineWidth(0.7);
+  doc.line(15, legalBandY, 195, legalBandY);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(74, 59, 36);
+  doc.text(`${COMPANY_LEGAL_INFO.legalName} — CNPJ ${COMPANY_LEGAL_INFO.cnpj}`, 20, legalBandY + 5);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(120, 105, 75);
+  doc.text(COMPANY_LEGAL_INFO.addressLine, 20, legalBandY + 9.3);
+
+  let cursorY = legalBandY + legalBandHeight + 10;
+
+  const clientAddressLine = [order.fullAddress, order.neighborhood, order.city].filter(Boolean).join(', ');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(28, 25, 23);
+  doc.text('1. DADOS DO CLIENTE', 15, cursorY);
+  cursorY += 3;
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: 15, right: 15 },
+    theme: 'grid',
+    styles: { fontSize: 8.5, cellPadding: 2.5, textColor: [28, 25, 23], lineColor: [220, 214, 205] },
+    body: [
+      ['Cliente', formatMissingText(order.clientName), 'Telefone/WhatsApp', formatMissingText(order.clientPhone)],
+      ['Endereço', { content: clientAddressLine || 'Não informado', colSpan: 3 }],
+    ],
+  });
+  cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 8;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(28, 25, 23);
+  doc.text('2. PRODUTO E SERVIÇO', 15, cursorY);
+  cursorY += 3;
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: 15, right: 15 },
+    theme: 'grid',
+    styles: { fontSize: 8.5, cellPadding: 2.5, textColor: [28, 25, 23], lineColor: [220, 214, 205] },
+    columnStyles: { 0: { cellWidth: 40, fontStyle: 'bold' } },
+    body: [
+      ['Móvel/Produto', formatMissingText(order.furnitureType)],
+      ['Serviço Desejado', formatMissingText(order.desiredService)],
+    ],
+  });
+  cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 8;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(28, 25, 23);
+  doc.text('3. FECHAMENTO E VALORES', 15, cursorY);
+  cursorY += 3;
+
+  const snap = closure.financialSnapshot;
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: 15, right: 15 },
+    theme: 'grid',
+    styles: { fontSize: 8.5, cellPadding: 2.5, textColor: [28, 25, 23], lineColor: [220, 214, 205] },
+    body: [
+      [
+        'Valor Vendido',
+        snap?.saleValueCents != null ? formatCurrencyBRL(snap.saleValueCents) : 'Não definido',
+        'Recebido',
+        snap ? formatCurrencyBRL(snap.totalReceivedCents) : 'Não definido',
+      ],
+      [
+        'Saldo a Receber',
+        snap?.balanceDueCents != null ? formatCurrencyBRL(snap.balanceDueCents) : '—',
+        'Data de Encerramento',
+        closure.effectiveClosedAtUnknown || !closure.effectiveClosedAt
+          ? 'Não informada'
+          : new Date(closure.effectiveClosedAt).toLocaleDateString('pt-BR'),
+      ],
+      ['Responsável pelo Fechamento', { content: closure.closedBy, colSpan: 3 }],
+      ['Resumo', { content: closure.summary || '—', colSpan: 3 }],
+    ],
+  });
+  cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 22;
+
+  doc.setDrawColor(180, 170, 155);
+  doc.line(30, cursorY, 90, cursorY);
+  doc.setFontSize(8);
+  doc.setTextColor(100, 95, 90);
+  doc.text('Assinatura — Cliente', 60, cursorY + 4, { align: 'center' });
+  doc.line(120, cursorY, 180, cursorY);
+  doc.text(closure.closedBy, 150, cursorY + 4, { align: 'center' });
+
+  cursorY += 14;
+  doc.setFontSize(7.5);
+  doc.setTextColor(140, 133, 125);
+  doc.text(`Ananindeua/PA, ${new Date().toLocaleDateString('pt-BR')}`, 15, cursorY);
+
+  addLegalFooter(doc, settings, `Atendimento ${order.attendanceNumber}`);
+  doc.save(`Comprovante_Fechamento_${order.attendanceNumber}.pdf`);
+}
+
 // Ficha de pedido e orçamento pronta pra entregar/enviar ao cliente, com os dados
 // legais da empresa, os itens do orçamento homologado e os termos de negociação.
 export async function generateOrderBudgetSheetPdf(

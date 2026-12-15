@@ -403,6 +403,7 @@ export const MilaFinancialDesk: React.FC<MilaFinancialDeskProps> = ({
       <div className="p-4 border-b border-[#E5DEC9] bg-[#FAF8F5]">
         <AttendanceClosurePanel
           attendance={order}
+          settings={settings}
           defaultOperatorName="Mila (Administração Financeira)"
           onUpdateOrder={onUpdateOrder}
         />

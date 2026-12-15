@@ -366,6 +366,7 @@ export const CarlaOrderPanel: React.FC<CarlaOrderPanelProps> = ({ order, setting
           informativos/sem negociação que nunca chegam a ter orçamento itemizado. */}
       <AttendanceClosurePanel
         attendance={order}
+        settings={settings}
         defaultOperatorName={settings.responsibleDefaultName}
         onUpdateOrder={onUpdateOrder}
       />
