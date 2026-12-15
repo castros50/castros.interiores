@@ -35,6 +35,7 @@ import {
   formatQuantity,
   resolveFabricChoice,
 } from './calculations';
+import { computeOrderFinancialSnapshot } from './attendanceLifecycle';
 
 // Dados legais da empresa (CCMEI), usados no cabeçalho dos documentos oficiais
 // emitidos ao cliente (recibo de pagamento e ficha de pedido/orçamento).
@@ -3901,7 +3902,11 @@ export function generateClosingReceiptPdf(order: AttendanceRecord, settings: Wor
   doc.text('3. FECHAMENTO E VALORES', 15, cursorY);
   cursorY += 3;
 
-  const snap = closure.financialSnapshot;
+  // Snapshot AO VIVO (mesmo cálculo exibido nos cartões do painel), não o
+  // congelado dentro de order.closure — pagamentos/correções registrados
+  // depois do encerramento continuam valendo, e o comprovante tem que
+  // refletir isso, nunca um valor histórico desatualizado.
+  const snap = computeOrderFinancialSnapshot(order);
   autoTable(doc, {
     startY: cursorY,
     margin: { left: 15, right: 15 },
