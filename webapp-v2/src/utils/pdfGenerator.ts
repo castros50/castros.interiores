@@ -3892,14 +3892,43 @@ export function generateClosingReceiptPdf(order: AttendanceRecord, settings: Wor
     body: [
       ['Móvel/Produto', formatMissingText(order.furnitureType)],
       ['Serviço Desejado', formatMissingText(order.desiredService)],
+      ...(order.reportedDefects ? [['Defeitos/Condição Relatada', order.reportedDefects]] : []),
     ],
   });
   cursorY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 8;
 
+  // Tecido e acabamento — mesma regra de confirmação explícita do resto do
+  // sistema (ver resolveFabricChoice/order.fabricSelection): nunca "escolhido"
+  // sem alguém ter registrado de verdade; antes disso, "a definir" sem
+  // travar o comprovante.
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
   doc.setTextColor(28, 25, 23);
-  doc.text('3. FECHAMENTO E VALORES', 15, cursorY);
+  doc.text('3. TECIDO E ACABAMENTO', 15, cursorY);
+  cursorY += 3;
+  if (order.fabricSelection) {
+    const fs = order.fabricSelection;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(31, 107, 71);
+    doc.text(`${fs.name}${fs.color ? ` — ${fs.color}` : ''}`, 15, cursorY + 4);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(87, 83, 78);
+    doc.text(`Confirmado por ${fs.confirmedBy} em ${new Date(fs.confirmedAt).toLocaleDateString('pt-BR')}.`, 15, cursorY + 9);
+    cursorY += 16;
+  } else {
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(8.5);
+    doc.setTextColor(120, 113, 105);
+    doc.text('Tecido a definir.', 15, cursorY + 4);
+    cursorY += 12;
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(28, 25, 23);
+  doc.text('4. FECHAMENTO E VALORES', 15, cursorY);
   cursorY += 3;
 
   // Snapshot AO VIVO (mesmo cálculo exibido nos cartões do painel), não o
@@ -3907,6 +3936,10 @@ export function generateClosingReceiptPdf(order: AttendanceRecord, settings: Wor
   // depois do encerramento continuam valendo, e o comprovante tem que
   // refletir isso, nunca um valor histórico desatualizado.
   const snap = computeOrderFinancialSnapshot(order);
+  // deliveryDate geral (ver types.ts) tem prioridade — existe mesmo sem
+  // negotiation; negotiation.deliveryDate só como fallback para pedidos que
+  // vieram do fluxo completo de orçamento itemizado.
+  const deliveryDateValue = order.deliveryDate || order.negotiation?.deliveryDate;
   autoTable(doc, {
     startY: cursorY,
     margin: { left: 15, right: 15 },
@@ -3922,12 +3955,17 @@ export function generateClosingReceiptPdf(order: AttendanceRecord, settings: Wor
       [
         'Saldo a Receber',
         snap?.balanceDueCents != null ? formatCurrencyBRL(snap.balanceDueCents) : '—',
+        'Previsão de Entrega',
+        deliveryDateValue ? new Date(deliveryDateValue).toLocaleDateString('pt-BR') : 'Não definida',
+      ],
+      [
         'Data de Encerramento',
         closure.effectiveClosedAtUnknown || !closure.effectiveClosedAt
           ? 'Não informada'
           : new Date(closure.effectiveClosedAt).toLocaleDateString('pt-BR'),
+        'Responsável pelo Fechamento',
+        closure.closedBy,
       ],
-      ['Responsável pelo Fechamento', { content: closure.closedBy, colSpan: 3 }],
       ['Resumo', { content: closure.summary || '—', colSpan: 3 }],
     ],
   });

@@ -1107,6 +1107,14 @@ export interface AttendanceRecord {
   // mostra "Tecido a definir" sem bloquear o atendimento.
   fabricSelection?: FabricSelection;
 
+  // Previsão de entrega — campo geral, independente de negotiation.deliveryDate
+  // (que só existe quando o pedido passou pelo fluxo completo de orçamento
+  // itemizado/negociação da Mila). Pedidos encerrados pelo fluxo simplificado
+  // (ver AttendanceClosurePanel) não têm negotiation, mas ainda precisam de
+  // uma data prevista pra constar no comprovante de fechamento — por isso
+  // existe aqui também, editável a qualquer momento, nunca inventada.
+  deliveryDate?: string;
+
   // Origem do contato quando vindo de um canal integrado (ex.: WhatsApp). Só preenchido
   // quando a origem puder ser identificada de verdade — nunca "chute" a partir de um clique
   // no anúncio, que não é mensagem enviada pelo cliente.

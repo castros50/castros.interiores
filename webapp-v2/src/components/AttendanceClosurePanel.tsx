@@ -61,6 +61,78 @@ export const AttendanceClosurePanel: React.FC<AttendanceClosurePanelProps> = ({
   const [contactNotes, setContactNotes] = useState('');
   const [isRegisteringContact, setIsRegisteringContact] = useState(false);
 
+  // Previsão de entrega — campo geral (ver types.ts), editável mesmo depois do
+  // atendimento encerrado, sem precisar reabrir nem passar pelo orçamento
+  // itemizado/negociação da Mila. Persiste pelo PUT genérico de atendimento.
+  const [deliveryDateInput, setDeliveryDateInput] = useState(attendance.deliveryDate || '');
+  const [isSavingDeliveryDate, setIsSavingDeliveryDate] = useState(false);
+  const [deliveryDateError, setDeliveryDateError] = useState<string | null>(null);
+
+  const handleSaveDeliveryDate = async () => {
+    setIsSavingDeliveryDate(true);
+    setDeliveryDateError(null);
+    try {
+      const res = await fetch(`/api/attendances/${attendance.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deliveryDate: deliveryDateInput || undefined }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.attendance) {
+        setDeliveryDateError(data.error || 'Erro ao salvar a previsão de entrega.');
+        return;
+      }
+      onUpdateOrder(data.attendance);
+    } catch (err) {
+      setDeliveryDateError(err instanceof Error ? err.message : 'Erro de comunicação ao salvar a previsão de entrega.');
+    } finally {
+      setIsSavingDeliveryDate(false);
+    }
+  };
+
+  // Tecido e acabamento — mesma regra de confirmação explícita usada em
+  // OrderNegotiationPanel (nunca inferido do orçamento): só existe depois de
+  // alguém registrar nome/cor de verdade. Reaproveita a mesma rota de servidor
+  // (POST /api/orders/:id/fabric-selection), já que atendimentos encerrados
+  // pelo fluxo simplificado nunca chegam a abrir aquela tela.
+  const [isEditingFabric, setIsEditingFabric] = useState(false);
+  const [fabricName, setFabricName] = useState('');
+  const [fabricColor, setFabricColor] = useState('');
+  const [fabricConfirmedBy, setFabricConfirmedBy] = useState(defaultOperatorName || '');
+  const [isSavingFabric, setIsSavingFabric] = useState(false);
+  const [fabricError, setFabricError] = useState<string | null>(null);
+
+  const handleSaveFabricSelection = async () => {
+    if (!fabricName.trim() || !fabricConfirmedBy.trim()) {
+      setFabricError('Informe o nome do tecido e quem está confirmando.');
+      return;
+    }
+    setIsSavingFabric(true);
+    setFabricError(null);
+    try {
+      const res = await fetch(`/api/orders/${attendance.id}/fabric-selection`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: fabricName.trim(),
+          color: fabricColor.trim() || undefined,
+          confirmedBy: fabricConfirmedBy.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.order) {
+        setFabricError(data.error || 'Erro ao registrar o tecido escolhido.');
+        return;
+      }
+      onUpdateOrder(data.order);
+      setIsEditingFabric(false);
+    } catch (err) {
+      setFabricError(err instanceof Error ? err.message : 'Erro de comunicação ao registrar o tecido escolhido.');
+    } finally {
+      setIsSavingFabric(false);
+    }
+  };
+
   const stage = deriveAttendanceStage(attendance);
   const fulfillmentStage = deriveFulfillmentStage(attendance);
   const liveSnapshot = computeOrderFinancialSnapshot(attendance);
@@ -272,6 +344,99 @@ export const AttendanceClosurePanel: React.FC<AttendanceClosurePanelProps> = ({
               .
             </p>
           )}
+
+          {/* Tecido e acabamento — mesma regra do OrderNegotiationPanel: nunca
+              "confirmado" sem registro explícito; aqui porque este atendimento
+              foi encerrado sem nunca abrir aquela tela. */}
+          <div className="p-3 rounded-lg bg-white border border-[#E5DEC9] space-y-1.5">
+            <p className="font-bold text-[10px] uppercase tracking-wider text-[#181512]">Tecido e Acabamento</p>
+            {!isEditingFabric && attendance.fabricSelection && (
+              <div className="flex items-center justify-between">
+                <p className="text-[#292524]">
+                  {attendance.fabricSelection.name}
+                  {attendance.fabricSelection.color ? ` — ${attendance.fabricSelection.color}` : ''}
+                  <span className="text-[#6B6257]"> · confirmado por {attendance.fabricSelection.confirmedBy}</span>
+                </p>
+                <button type="button" onClick={() => setIsEditingFabric(true)} className="text-[11px] font-semibold text-[#9A7138] underline">
+                  Trocar
+                </button>
+              </div>
+            )}
+            {!isEditingFabric && !attendance.fabricSelection && (
+              <div className="flex items-center justify-between">
+                <p className="text-[#6B6257] italic">Tecido a definir.</p>
+                <button
+                  type="button"
+                  onClick={() => setIsEditingFabric(true)}
+                  className="px-2.5 py-1 rounded bg-[#9A7138] hover:bg-[#845E2B] text-white text-[11px] font-semibold"
+                >
+                  Registrar Tecido
+                </button>
+              </div>
+            )}
+            {isEditingFabric && (
+              <div className="space-y-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    placeholder="Nome do tecido"
+                    value={fabricName}
+                    onChange={(e) => setFabricName(e.target.value)}
+                    className="p-1.5 rounded border border-[#D6CFC5] text-xs"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Cor"
+                    value={fabricColor}
+                    onChange={(e) => setFabricColor(e.target.value)}
+                    className="p-1.5 rounded border border-[#D6CFC5] text-xs"
+                  />
+                  <input
+                    type="text"
+                    placeholder="Confirmado por"
+                    value={fabricConfirmedBy}
+                    onChange={(e) => setFabricConfirmedBy(e.target.value)}
+                    className="p-1.5 rounded border border-[#D6CFC5] text-xs"
+                  />
+                </div>
+                {fabricError && <p className="text-red-700">{fabricError}</p>}
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={isSavingFabric}
+                    onClick={handleSaveFabricSelection}
+                    className="px-2.5 py-1 rounded bg-[#181512] hover:bg-[#2E2722] disabled:opacity-50 text-white text-[11px] font-semibold"
+                  >
+                    {isSavingFabric ? 'Salvando...' : 'Confirmar'}
+                  </button>
+                  <button type="button" onClick={() => { setIsEditingFabric(false); setFabricError(null); }} className="px-2.5 py-1 rounded border border-[#D6CFC5] text-[11px] font-semibold">
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Previsão de entrega — campo geral, editável mesmo sem negociação. */}
+          <div className="p-3 rounded-lg bg-white border border-[#E5DEC9] flex items-center gap-2 flex-wrap">
+            <p className="font-bold text-[10px] uppercase tracking-wider text-[#181512] shrink-0">Previsão de Entrega</p>
+            <input
+              type="date"
+              value={deliveryDateInput}
+              onChange={(e) => setDeliveryDateInput(e.target.value)}
+              className="p-1.5 rounded border border-[#D6CFC5] text-xs"
+            />
+            <button
+              type="button"
+              disabled={isSavingDeliveryDate}
+              onClick={handleSaveDeliveryDate}
+              className="px-2.5 py-1 rounded bg-[#181512] hover:bg-[#2E2722] disabled:opacity-50 text-white text-[11px] font-semibold"
+            >
+              {isSavingDeliveryDate ? 'Salvando...' : 'Salvar'}
+            </button>
+            {deliveryDateError && <p className="text-red-700 text-xs w-full">{deliveryDateError}</p>}
+          </div>
+
           <button
             type="button"
             onClick={() => generateClosingReceiptPdf(attendance, settings)}
