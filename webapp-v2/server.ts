@@ -9838,6 +9838,67 @@ Sua tarefa agora é só montar o plano de corte técnico (tecidos e espumas) de 
     }
   });
 
+  // Cancela um pedido de compra travado (ex.: itens sem cadastro no catálogo que
+  // nunca saem de "aguardando cotação") — só marca status: 'cancelado' e registra
+  // o motivo no histórico; nunca apaga o registro (mantém rastro de que existiu e
+  // por que foi cancelado). Só permite cancelar enquanto ainda está aguardando
+  // cotação — depois de cotado/aprovado, cancelar seria apagar uma decisão
+  // financeira já tomada, o que precisa de outro fluxo (não este).
+  app.post('/api/attendances/:id/purchase-requests/:requestId/cancel', (req, res) => {
+    try {
+      const store = loadStore();
+      const { id, requestId } = req.params;
+      const { reason, actorName } = req.body as { reason?: string; actorName?: string };
+
+      const attendance = store.attendances.find((a) => a.id === id);
+      if (!attendance) {
+        res.status(404).json({ error: 'Atendimento não encontrado.' });
+        return;
+      }
+      const purchaseRequest = (attendance.purchaseRequests || []).find((pr) => pr.id === requestId);
+      if (!purchaseRequest) {
+        res.status(404).json({ error: 'Pedido de compra não encontrado.' });
+        return;
+      }
+      if (purchaseRequest.status !== 'aguardando_cotacao') {
+        res.status(400).json({
+          error: `Este pedido está em estado "${purchaseRequest.status}" — só é possível cancelar um pedido ainda aguardando cotação.`,
+        });
+        return;
+      }
+      if (!reason || !reason.trim()) {
+        res.status(400).json({ error: 'Informe o motivo do cancelamento.' });
+        return;
+      }
+
+      const now = new Date().toISOString();
+      const actor = actorName || 'Ana (Compras & Suprimentos)';
+      purchaseRequest.status = 'cancelado';
+
+      attendance.auditHistory.unshift({
+        id: `log-${Date.now()}`,
+        timestamp: now,
+        actor,
+        stage: 'Pedido de Compra',
+        action: 'Pedido de compra cancelado',
+        details: `Pedido ${purchaseRequest.id} cancelado — ${reason.trim()}`,
+      });
+      attendance.updatedAt = now;
+
+      saveStore(store);
+      broadcastRealtimeEvent({
+        type: 'attendance:updated',
+        timestamp: now,
+        sourceDeviceId: (req.headers['x-device-id'] as string) || undefined,
+        attendance,
+      });
+      res.json({ ok: true, purchaseRequest, attendance });
+    } catch (err) {
+      console.error('Erro ao cancelar pedido de compra:', err);
+      res.status(500).json({ error: 'Erro ao cancelar pedido de compra.' });
+    }
+  });
+
   // Mila aprova a compra cotada pela Ana — aprovação financeira humana genuína,
   // nunca automática (compra/pagamento sempre exige confirmação de quem é
   // responsável, mesmo com o resto do fluxo rodando sozinho). Só depois disso o

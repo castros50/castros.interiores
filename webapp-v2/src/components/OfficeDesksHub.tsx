@@ -171,6 +171,13 @@ export const OfficeDesksHub: React.FC<OfficeDesksHubProps> = ({
   const [purchaseQuoteDrafts, setPurchaseQuoteDrafts] = useState<Record<string, Record<string, string>>>({});
   const [isSubmittingQuoteId, setIsSubmittingQuoteId] = useState<string | null>(null);
 
+  // Cancelar um Pedido de Compra travado (ex.: itens sem cadastro no catálogo
+  // que nunca saem de "aguardando cotação") — confirmado em duas etapas, com
+  // motivo obrigatório (ver rota /purchase-requests/:requestId/cancel).
+  const [confirmCancelPurchaseRequestId, setConfirmCancelPurchaseRequestId] = useState<string | null>(null);
+  const [cancelPurchaseReason, setCancelPurchaseReason] = useState('');
+  const [isCancellingPurchaseRequestId, setIsCancellingPurchaseRequestId] = useState<string | null>(null);
+
   // Modal de Novo Pedido Compartilhado
   const [newOrderModalOpen, setNewOrderModalOpen] = useState(false);
   const [newOrderType, setNewOrderType] = useState<OrderType>('Fabricação');
@@ -430,6 +437,35 @@ export const OfficeDesksHub: React.FC<OfficeDesksHubProps> = ({
       alert('Erro ao devolver a cotação.');
     } finally {
       setIsSubmittingQuoteId(null);
+    }
+  };
+
+  // Ana (ou quem estiver na mesa) cancela um Pedido de Compra travado
+  const handleCancelPurchaseRequest = async (order: AttendanceRecord, requestId: string) => {
+    if (!cancelPurchaseReason.trim()) {
+      alert('Informe o motivo do cancelamento.');
+      return;
+    }
+    setIsCancellingPurchaseRequestId(requestId);
+    try {
+      const res = await fetch(`/api/attendances/${order.id}/purchase-requests/${requestId}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: cancelPurchaseReason.trim(), actorName: selectedDeskMeta.name }),
+      });
+      const data = await res.json();
+      if (data.ok && data.attendance) {
+        onUpdateAttendance(data.attendance);
+        setConfirmCancelPurchaseRequestId(null);
+        setCancelPurchaseReason('');
+      } else {
+        alert(data.error || 'Erro ao cancelar o pedido de compra.');
+      }
+    } catch (err) {
+      console.error('Erro ao cancelar pedido de compra:', err);
+      alert('Erro ao cancelar o pedido de compra.');
+    } finally {
+      setIsCancellingPurchaseRequestId(null);
     }
   };
 
@@ -1348,6 +1384,8 @@ export const OfficeDesksHub: React.FC<OfficeDesksHubProps> = ({
                               Cotado em {formatCurrencyBRL(pr.quote!.totalCostCents)} por {pr.quote!.quotedBy} em{' '}
                               {new Date(pr.quote!.quotedAt).toLocaleString('pt-BR')}.
                             </p>
+                          ) : pr.status === 'cancelado' ? (
+                            <p className="text-red-800 font-semibold">Pedido de compra cancelado.</p>
                           ) : (
                             <div className="space-y-1.5 pt-1">
                               {pr.items.map((item) => {
@@ -1415,6 +1453,47 @@ export const OfficeDesksHub: React.FC<OfficeDesksHubProps> = ({
                               >
                                 {isSubmittingQuoteId === pr.id ? 'Enviando...' : 'Devolver Cotação ao Pedro'}
                               </button>
+
+                              {confirmCancelPurchaseRequestId === pr.id ? (
+                                <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 space-y-1.5">
+                                  <p className="text-red-900 font-semibold">Cancelar este pedido de compra?</p>
+                                  <input
+                                    type="text"
+                                    placeholder="Motivo do cancelamento"
+                                    value={cancelPurchaseReason}
+                                    onChange={(e) => setCancelPurchaseReason(e.target.value)}
+                                    className="w-full rounded border border-[#D6CFC5] px-2 py-1 text-[11px]"
+                                  />
+                                  <div className="flex gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setConfirmCancelPurchaseRequestId(null);
+                                        setCancelPurchaseReason('');
+                                      }}
+                                      className="flex-1 py-1 rounded border border-[#D6CFC5] bg-white text-[#181512] font-semibold"
+                                    >
+                                      Voltar
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isCancellingPurchaseRequestId === pr.id}
+                                      onClick={() => handleCancelPurchaseRequest(activeOrder, pr.id)}
+                                      className="flex-1 py-1 rounded bg-red-700 hover:bg-red-800 disabled:opacity-50 text-white font-semibold"
+                                    >
+                                      {isCancellingPurchaseRequestId === pr.id ? 'Cancelando...' : 'Sim, cancelar'}
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmCancelPurchaseRequestId(pr.id)}
+                                  className="w-full py-1.5 rounded-lg border border-[#D6CFC5] text-[#6B6257] hover:border-red-400 hover:text-red-700 text-xs font-semibold"
+                                >
+                                  Cancelar Pedido de Compra
+                                </button>
+                              )}
                             </div>
                           )}
                         </div>
